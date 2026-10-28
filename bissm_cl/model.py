@@ -1,0 +1,119 @@
+"""BiSSM-CL model (operates on utterance-level features of a dialogue)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+
+import torch
+import torch.nn as nn
+
+from .modules import LRBM, MCAF, Classifier, SinusoidalPE
+
+MODALITIES = ("t", "a", "v")
+
+
+@dataclass
+class BiSSMCLConfig:
+    # input feature sizes (BERT-base / Wav2Vec2-base / CLIP ViT-B/32 by default)
+    d_text: int = 768
+    d_audio: int = 768
+    d_visual: int = 512
+    # model
+    d_model: int = 1024            # Sec 4.2: "constant 1024-channel dimension"
+    d_ffn: int = 1024
+    n_lrbm_layers: int = 1         # Sec 4.2: single LRBM layer
+    dw_kernel: int = 5
+    n_heads: int = 8               # Table 2
+    n_classes: int = 6
+    n_speakers: int = 2
+    max_len: int = 512
+    dropout: float = 0.5
+    proj_kernel: int = 1           # Conv1D kernel for Eq. (1); not given in the paper
+    mcaf_residual: bool = False
+    # Mamba2
+    d_state: int = 512             # Table 2
+    d_conv: int = 4
+    expand: int = 2
+    headdim: int = 64
+    chunk_size: int = 64
+    ssm_backend: str = "auto"      # 'torch' | 'cuda' | 'auto'
+
+    def mamba_kw(self):
+        return dict(d_state=self.d_state, d_conv=self.d_conv, expand=self.expand,
+                    headdim=self.headdim, chunk_size=self.chunk_size)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+class BiSSMCL(nn.Module):
+    def __init__(self, cfg: BiSSMCLConfig):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.d_model
+        in_dims = {"t": cfg.d_text, "a": cfg.d_audio, "v": cfg.d_visual}
+
+        # Eq. (1): dimensionality alignment
+        self.proj = nn.ModuleDict({
+            m: nn.Conv1d(in_dims[m], d, cfg.proj_kernel, padding=cfg.proj_kernel // 2)
+            for m in MODALITIES
+        })
+        # Eq. (2)-(4): positional + speaker embeddings (shared across modalities)
+        self.pe = SinusoidalPE(d, cfg.max_len)
+        self.spk = nn.Embedding(cfg.n_speakers, d)   # V_s · onehot(S_j)
+        # Sec 3.3.1: modality enhancement
+        self.lrbm = nn.ModuleDict({
+            m: nn.ModuleList([
+                LRBM(d, cfg.d_ffn, cfg.dropout, cfg.mamba_kw(), cfg.dw_kernel, cfg.ssm_backend)
+                for _ in range(cfg.n_lrbm_layers)
+            ])
+            for m in MODALITIES
+        })
+        # Sec 3.3.2: modality fusion
+        self.mcaf = MCAF(d, cfg.n_heads, cfg.dropout, MODALITIES, cfg.mcaf_residual)
+        # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
+        self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
+                                  for m in MODALITIES + ("x",)})
+
+    # ------------------------------------------------------------------ #
+    def forward(self, feats: dict, speakers: torch.Tensor, mask: torch.Tensor,
+                return_features: bool = False):
+        """
+        feats:    {'t': (B,L,d_text), 'a': (B,L,d_audio), 'v': (B,L,d_visual)}
+        speakers: (B,L) long speaker ids
+        mask:     (B,L) bool, True for real utterances
+        returns:  {'t','a','v','x'} -> logits (B,L,C)
+        """
+        mask = mask.bool()
+        lengths = mask.sum(1)
+        B, L = mask.shape
+        pos_spk = self.pe(L).unsqueeze(0) + self.spk(speakers.clamp(min=0))
+
+        H = {}
+        for m in MODALITIES:
+            u = self.proj[m](feats[m].transpose(1, 2)).transpose(1, 2)   # U_m
+            u = (u + pos_spk) * mask.unsqueeze(-1)                       # Û_m, Eq. (5)
+            for layer in self.lrbm[m]:
+                u = layer(u, lengths, mask)
+            H[m] = u                                                     # H_m
+
+        O, H_F = self.mcaf(H, mask)
+        O["x"] = O["t"] + O["a"] + O["v"]                                # Eq. (15)
+        logits = {m: self.cls[m](O[m]) for m in MODALITIES + ("x",)}
+        if return_features:
+            return logits, {"H": H, "H_F": H_F, "O": O}
+        return logits
+
+    # ------------------------------------------------------------------ #
+    def branch_parameters(self) -> dict:
+        """Split parameters into the 4 optimizer groups of Sec. 4.2:
+        text / audio / visual branches and the shared fusion block."""
+        groups = {"t": [], "a": [], "v": [], "fusion": []}
+        for name, p in self.named_parameters():
+            if not p.requires_grad:
+                continue
+            parts = name.split(".")
+            if parts[0] in ("proj", "lrbm", "cls") and parts[1] in MODALITIES:
+                groups[parts[1]].append(p)
+            else:  # mcaf.*, cls.x.*, spk.*
+                groups["fusion"].append(p)
+        return groups

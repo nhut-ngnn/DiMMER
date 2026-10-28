@@ -1,0 +1,169 @@
+"""Sanity tests. Run:  python -m pytest -q tests   (or)  python tests/test_all.py"""
+import os
+import sys
+import tempfile
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bissm_cl import BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
+from bissm_cl.data import collate  # noqa: E402
+from bissm_cl.mamba2 import Mamba2Torch, ssd_chunked, ssd_sequential_reference  # noqa: E402
+from bissm_cl.modules import flip_padded  # noqa: E402
+
+torch.manual_seed(0)
+
+
+def small_cfg(**kw):
+    base = dict(d_text=24, d_audio=20, d_visual=16, d_model=32, d_ffn=32, n_heads=4,
+                n_classes=6, n_speakers=3, dropout=0.1, d_state=16, headdim=8,
+                chunk_size=8, ssm_backend="torch")
+    base.update(kw)
+    return BiSSMCLConfig(**base)
+
+
+def rand_dialogue(cfg, n):
+    return {"t": torch.randn(n, cfg.d_text), "a": torch.randn(n, cfg.d_audio),
+            "v": torch.randn(n, cfg.d_visual),
+            "speakers": torch.randint(0, cfg.n_speakers, (n,)),
+            "labels": torch.randint(0, cfg.n_classes, (n,))}
+
+
+def test_ssd_matches_sequential():
+    b, L, h, p, n = 2, 37, 3, 4, 5            # L not a multiple of chunk
+    X = torch.randn(b, L, h, p, dtype=torch.float64)
+    A = -torch.rand(b, L, h, dtype=torch.float64)
+    B = torch.randn(b, L, h, n, dtype=torch.float64)
+    C = torch.randn(b, L, h, n, dtype=torch.float64)
+    y1 = ssd_chunked(X, A, B, C, chunk_size=8)
+    y2 = ssd_sequential_reference(X, A, B, C)
+    assert torch.allclose(y1, y2, atol=1e-9), (y1 - y2).abs().max()
+
+
+def test_mamba2_causal_and_grad():
+    m = Mamba2Torch(32, d_state=16, headdim=8, chunk_size=8)
+    x = torch.randn(2, 20, 32, requires_grad=True)
+    y = m(x)
+    # causality: changing the future must not change the past
+    x2 = x.detach().clone()
+    x2[:, 10:] += 5
+    assert torch.allclose(m(x2)[:, :10], y[:, :10].detach(), atol=1e-5)
+    y.sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in m.parameters() if p.grad is not None)
+
+
+def test_flip_padded():
+    x = torch.arange(10).float().view(2, 5, 1)
+    lengths = torch.tensor([3, 5])
+    f = flip_padded(x, lengths)
+    assert f[0, :, 0].tolist() == [2, 1, 0, 3, 4]
+    assert f[1, :, 0].tolist() == [9, 8, 7, 6, 5]
+    assert torch.equal(flip_padded(f, lengths), x)
+
+
+def test_padding_invariance():
+    """A dialogue must get identical logits alone and when padded inside a batch."""
+    cfg = small_cfg()
+    model = BiSSMCL(cfg).eval()
+    d_short, d_long = rand_dialogue(cfg, 7), rand_dialogue(cfg, 19)
+    alone = collate([d_short])
+    batch = collate([d_short, d_long])
+    with torch.no_grad():
+        la = model({m: alone[m] for m in "tav"}, alone["speakers"], alone["mask"])
+        lb = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    for k in la:
+        assert torch.allclose(la[k][0], lb[k][0, :7], atol=1e-5), k
+
+
+def test_bidirectional_context():
+    """Bi-SSM must see future utterances: changing the last utterance changes the first output."""
+    cfg = small_cfg()
+    model = BiSSMCL(cfg).eval()
+    d = collate([rand_dialogue(cfg, 10)])
+    with torch.no_grad():
+        y1 = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])["t"][0, 0]
+        d["t"][0, -1] += 3.0
+        y2 = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])["t"][0, 0]
+    assert not torch.allclose(y1, y2)
+
+
+def test_train_step_all_groups_get_grads():
+    cfg = small_cfg()
+    model = BiSSMCL(cfg)
+    opt = MultiOptimizer(model, lr=1e-3)
+    assert set(opt.opts) == {"t", "a", "v", "fusion"}
+    # every parameter belongs to exactly one group
+    n_grouped = sum(len(v) for v in opt.groups.values())
+    assert n_grouped == len(list(model.parameters()))
+    batch = collate([rand_dialogue(cfg, n) for n in (5, 12, 9)])
+    logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    loss, parts = bissm_cl_loss(logits, batch["labels"], batch["mask"], tau=10.0)
+    opt.zero_grad()
+    loss.backward()
+    norms = opt.grad_norms()
+    assert all(v > 0 and np.isfinite(v) for v in norms.values()), norms
+    opt.step()
+    assert set(parts) == {"task", "ce_t", "ce_a", "ce_v", "cl_t", "cl_a", "cl_v"}
+
+
+def test_overfit_tiny():
+    torch.manual_seed(1)
+    cfg = small_cfg(dropout=0.0)
+    model = BiSSMCL(cfg)
+    opt = MultiOptimizer(model, lr=3e-3)
+    batch = collate([rand_dialogue(cfg, n) for n in (6, 8)])
+    for _ in range(150):
+        logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+        loss, _ = bissm_cl_loss(logits, batch["labels"], batch["mask"])
+        opt.zero_grad(); loss.backward(); opt.step()
+    model.eval()
+    with torch.no_grad():
+        pred = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])["x"].argmax(-1)
+    acc = (pred[batch["mask"]] == batch["labels"][batch["mask"]]).float().mean().item()
+    assert acc > 0.95, acc
+
+
+def test_encoders_tiny_random():
+    """Exercise the BERT / Wav2Vec2 / CLIP wrappers with tiny random weights (no download)."""
+    from PIL import Image
+    from transformers import (BertConfig, BertModel, BertTokenizer, CLIPImageProcessor,
+                              CLIPVisionConfig, CLIPVisionModelWithProjection, Wav2Vec2Config,
+                              Wav2Vec2FeatureExtractor, Wav2Vec2Model)
+
+    from bissm_cl.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder
+
+    with tempfile.TemporaryDirectory() as td:
+        vocab = os.path.join(td, "vocab.txt")
+        with open(vocab, "w") as f:
+            f.write("\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "i", "am", "happy", "sad"]))
+        tok = BertTokenizer(vocab)
+    bert = BertModel(BertConfig(vocab_size=9, hidden_size=32, num_hidden_layers=2,
+                                num_attention_heads=4, intermediate_size=64))
+    te = BertTextEncoder(model=bert, tokenizer=tok, pooling="mean", layers=(-1, -2))
+    assert te(["i am happy", "sad"]).shape == (2, 32)
+    assert not any(p.requires_grad for p in te.model.parameters())
+
+    w2v = Wav2Vec2Model(Wav2Vec2Config(hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+                                       intermediate_size=64, conv_dim=(32,) * 7,
+                                       num_conv_pos_embeddings=16))
+    ae = Wav2Vec2AudioEncoder(model=w2v, feature_extractor=Wav2Vec2FeatureExtractor())
+    assert ae([np.random.randn(16000), np.random.randn(8000)]).shape == (2, 32)
+
+    clip = CLIPVisionModelWithProjection(CLIPVisionConfig(hidden_size=32, intermediate_size=64,
+                                                          num_hidden_layers=2, num_attention_heads=4,
+                                                          image_size=32, patch_size=8,
+                                                          projection_dim=16))
+    proc = CLIPImageProcessor(size={"shortest_edge": 32}, crop_size={"height": 32, "width": 32})
+    ve = ClipVisualEncoder(model=clip, processor=proc)
+    img = Image.fromarray((np.random.rand(48, 48, 3) * 255).astype("uint8"))
+    out = ve([[img, img, img], [], [img]])
+    assert out.shape == (3, 16) and out[1].abs().sum() == 0
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok ", name)

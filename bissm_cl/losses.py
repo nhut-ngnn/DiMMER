@@ -1,0 +1,62 @@
+"""Training objective of BiSSM-CL (Sec. 3.4-3.5, Eq. 17-25)."""
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+UNI = ("t", "a", "v")
+ALL = ("t", "a", "v", "x")
+
+
+def bissm_cl_loss(
+    logits: dict,
+    labels: torch.Tensor,
+    mask: torch.Tensor,
+    tau: float = 1.0,
+    gammas=(1.0, 1.0, 1.0),
+    kl_direction: str = "paper",
+    detach_teacher: bool = True,
+    tau_sq: bool = False,
+    class_weights: torch.Tensor | None = None,
+):
+    """
+    L = g1 * L_task + g2 * sum_m L_m^ce + g3 * sum_m L_m^cl    (Eq. 25)
+
+    L_m^cl = 1/3 * sum_{k != m, k in {t,a,v,x}} KL(P_m || P_k)  (Eq. 21-24)
+
+    kl_direction:
+      'paper' -> KL(P_student || P_teacher) = sum p_m log(p_m/p_k), exactly Eq. (21)
+      'kd'    -> KL(P_teacher || P_student), the usual Hinton-KD direction
+    detach_teacher: stop gradients through the teacher distribution (standard in
+      mutual learning; the paper does not say). Set False to let every pair
+      exchange gradients both ways.
+    tau_sq: multiply KL by tau^2 (Hinton scaling; not mentioned in the paper).
+    """
+    valid = mask.bool() & (labels >= 0)
+    y = labels[valid]
+    z = {m: logits[m][valid] for m in ALL}
+
+    l_task = F.cross_entropy(z["x"], y, weight=class_weights)              # Eq. (17)
+    l_ce = {m: F.cross_entropy(z[m], y, weight=class_weights) for m in UNI}  # Eq. (19)
+
+    logp = {m: F.log_softmax(z[m] / tau, dim=-1) for m in ALL}              # Eq. (20)
+
+    def kl(s: str, t: str):
+        ls = logp[s]
+        lt = logp[t].detach() if detach_teacher else logp[t]
+        if kl_direction == "paper":
+            v = (ls.exp() * (ls - lt)).sum(-1).mean()
+        elif kl_direction == "kd":
+            v = (lt.exp() * (lt - ls)).sum(-1).mean()
+        else:
+            raise ValueError(kl_direction)
+        return v * (tau ** 2 if tau_sq else 1.0)
+
+    l_cl = {m: sum(kl(m, k) for k in ALL if k != m) / 3.0 for m in UNI}      # Eq. (22-24)
+
+    g1, g2, g3 = gammas
+    total = g1 * l_task + g2 * sum(l_ce.values()) + g3 * sum(l_cl.values())
+    parts = {"task": l_task.item()}
+    parts.update({f"ce_{m}": v.item() for m, v in l_ce.items()})
+    parts.update({f"cl_{m}": v.item() for m, v in l_cl.items()})
+    return total, parts
