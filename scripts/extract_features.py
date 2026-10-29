@@ -25,6 +25,7 @@ from collections import defaultdict
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bissm_cl.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder  # noqa: E402
@@ -121,7 +122,7 @@ def main():
            "dims": {"text": te.dim, "audio": ae.dim, "visual": ve.dim},
            "encoders": vars(args)}
 
-    for n_done, (did, utts) in enumerate(dialogs.items()):
+    for did, utts in tqdm(dialogs.items(), total=len(dialogs), desc="extract", unit="dlg", dynamic_ncols=True):
         texts = []
         for i, u in enumerate(utts):
             ctx = [x["text"] for x in utts[max(0, i - args.text_context): i]]
@@ -146,8 +147,6 @@ def main():
             "utt_ids": [u.get("utt_id", f"{did}_{u['index']}") for u in utts],
         }
         out["splits"][utts[0]["split"]].append(did)
-        if (n_done + 1) % 20 == 0:
-            print(f"{n_done + 1}/{len(dialogs)} dialogues", flush=True)
 
     out["splits"] = dict(out["splits"])
     out["speaker_vocab"] = spk_vocab

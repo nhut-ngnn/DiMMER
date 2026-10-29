@@ -26,7 +26,7 @@ def load_features(path: str) -> dict:
 
 
 def split_ids(data: dict, valid_ratio: float = 0.1, seed: int = 0):
-    """IEMOCAP has no official validation split: carve one out of train (MMGCN protocol)."""
+    """Use the 'valid' split of the features if any; otherwise carve one out of train (MMGCN protocol)."""
     sp = data["splits"]
     train, valid, test = list(sp["train"]), list(sp.get("valid", [])), list(sp["test"])
     if not valid and valid_ratio > 0:

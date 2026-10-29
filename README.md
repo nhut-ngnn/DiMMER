@@ -66,7 +66,7 @@ Với cấu hình của bài (d=1024, d_state=512) mô hình có khoảng **79M 
 | Nhân τ² | Không | `tau_sq=True` |
 | LR scheduler | none | `--scheduler cosine/step` |
 | Số epoch | 50 (theo trục x của Fig. 2) | `--epochs` |
-| Validation cho IEMOCAP | 10% tập train (giao thức MMGCN) | `--valid_ratio` |
+| Validation cho IEMOCAP | 10% hội thoại train, chia sẵn trong manifest (train/valid/test) | `build_iemocap_manifest.py --valid_ratio --seed` |
 | Speaker id trên MELD | Theo tên, toàn dataset (Eq.3) | `--speaker_mode local` |
 
 **Lưu ý về 4 optimizer.** Adam lưu moment riêng cho từng tham số. Vì vậy 4 Adam dùng cùng lr, cùng scheduler và
@@ -78,7 +78,7 @@ của `MultiOptimizer`.
 ## Cách dùng
 
 ```bash
-pip install torch transformers scikit-learn soundfile scipy pillow opencv-python  # + mamba-ssm nếu có GPU
+pip install torch transformers scikit-learn soundfile scipy pillow opencv-python tqdm  # + mamba-ssm nếu có GPU
 python -m pytest -q tests        # 8 test: SSD khớp scan tuần tự, tính nhân quả, padding-invariance, ...
 
 # 1) Trích đặc trưng từ manifest JSONL (định dạng mô tả trong scripts/extract_features.py)

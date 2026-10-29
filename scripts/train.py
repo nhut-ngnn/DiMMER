@@ -16,6 +16,7 @@ import numpy as np
 import torch
 from sklearn.metrics import accuracy_score, classification_report, f1_score
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bissm_cl import PRESETS, BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
@@ -31,10 +32,10 @@ def to_dev(batch, dev):
 
 
 @torch.no_grad()
-def evaluate(model, loader, dev, label_names):
+def evaluate(model, loader, dev, label_names, desc="eval"):
     model.eval()
     ys, ps = [], []
-    for b in loader:
+    for b in tqdm(loader, desc=desc, leave=False, dynamic_ncols=True):
         b = to_dev(b, dev)
         logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
         valid = b["mask"] & (b["labels"] >= 0)
@@ -66,7 +67,8 @@ def main():
     ap.add_argument("--kl_direction", default="paper", choices=["paper", "kd"])
     ap.add_argument("--no_detach_teacher", action="store_true")
     ap.add_argument("--ssm_backend", default="auto", choices=["auto", "torch", "cuda"])
-    ap.add_argument("--valid_ratio", type=float, default=0.1)
+    ap.add_argument("--valid_ratio", type=float, default=0.1,
+                    help="only used when the features have no 'valid' split")
     ap.add_argument("--grad_clip", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out_dir", default="runs")
@@ -112,10 +114,12 @@ def main():
           f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)} | device {dev}")
 
     best, log = {"wf1": -1}, []
-    for ep in range(1, args.epochs + 1):
+    ep_bar = tqdm(range(1, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
+    for ep in ep_bar:
         model.train()
         t0, tot, gn = time.time(), 0.0, None
-        for b in train_dl:
+        pbar = tqdm(train_dl, desc=f"train ep {ep}", leave=False, dynamic_ncols=True)
+        for b in pbar:
             b = to_dev(b, dev)
             logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
             loss, parts = bissm_cl_loss(logits, b["labels"], b["mask"], tau=tr["tau"], gammas=tr["gammas"],
@@ -127,21 +131,24 @@ def main():
                 torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
             gn = opt.grad_norms()
             opt.step()
-            tot += loss.item()
+            lv = loss.item()
+            tot += lv
+            pbar.set_postfix(loss=f"{lv:.4f}")
         opt.epoch_end()
-        va = evaluate(model, valid_dl, dev, data["label_names"]) if valid_ids else None
-        te = evaluate(model, test_dl, dev, data["label_names"])
+        va = evaluate(model, valid_dl, dev, data["label_names"], "valid") if valid_ids else None
+        te = evaluate(model, test_dl, dev, data["label_names"], "test")
         crit = va["wf1"] if va else te["wf1"]
         rec = {"epoch": ep, "loss": tot / len(train_dl), "grad_norm": gn, "time": time.time() - t0,
                "valid": {k: va[k] for k in ("acc", "wf1")} if va else None,
                "test": {k: te[k] for k in ("acc", "wf1", "per_class_f1")}}
         log.append(rec)
-        print(f"ep {ep:3d} | loss {rec['loss']:.4f} | "
-              + (f"valid acc {va['acc']:.2f} wf1 {va['wf1']:.2f} | " if va else "")
-              + f"test acc {te['acc']:.2f} wf1 {te['wf1']:.2f} | {rec['time']:.1f}s")
+        tqdm.write(f"ep {ep:3d} | loss {rec['loss']:.4f} | "
+                   + (f"valid acc {va['acc']:.2f} wf1 {va['wf1']:.2f} | " if va else "")
+                   + f"test acc {te['acc']:.2f} wf1 {te['wf1']:.2f} | {rec['time']:.1f}s")
         if crit > best["wf1"]:
             best = {"wf1": crit, "epoch": ep, "test": te}
             torch.save({"model": model.state_dict(), "cfg": cfg.to_dict()}, f"{run}/best.pt")
+        ep_bar.set_postfix(loss=f"{rec['loss']:.4f}", best_wf1=f"{best['wf1']:.2f}", best_ep=best["epoch"])
     json.dump(log, open(f"{run}/log.json", "w"), indent=2)
     print(f"\nbest epoch {best['epoch']} (selected on {'valid' if valid_ids else 'test'} WF1)")
     print(f"test acc {best['test']['acc']:.2f} | test wf1 {best['test']['wf1']:.2f}")
