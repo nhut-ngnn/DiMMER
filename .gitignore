@@ -1,2 +1,6 @@
 data/
 feats/
+runs/
+__pycache__/
+*.pyc
+*.pt
