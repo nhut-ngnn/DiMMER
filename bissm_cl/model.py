@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, asdict
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 from .modules import LRBM, MCAF, Classifier, SinusoidalPE
 
@@ -28,7 +29,14 @@ class BiSSMCLConfig:
     max_len: int = 512
     dropout: float = 0.5
     proj_kernel: int = 1           # Conv1D kernel for Eq. (1); not given in the paper
-    mcaf_residual: bool = False
+    # Without the next three the content of frozen BERT/W2V/CLIP features (per-dim std 0.02-0.3)
+    # is drowned by PE + speaker embedding and MCAF erases per-utterance information: the model
+    # predicts a single class for many epochs (IEMOCAP: test WF1 36.7 -> 58.0 at 30 epochs).
+    input_norm: bool = True        # LayerNorm on the raw features before Eq. (1)
+    spk_init_std: float = 0.02     # init std of the speaker embedding (nn.Embedding default: 1)
+    mcaf_residual: bool = True     # O_m = LN(MHA(H_m, H_F, H_F) + H_m); Eq. (14) has no residual
+    attn_dropout: float | None = None  # dropout on MCAF attention weights (None -> dropout)
+    grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
     # Mamba2
     d_state: int = 512             # Table 2
     d_conv: int = 4
@@ -53,6 +61,9 @@ class BiSSMCL(nn.Module):
         in_dims = {"t": cfg.d_text, "a": cfg.d_audio, "v": cfg.d_visual}
 
         # Eq. (1): dimensionality alignment
+        self.in_norm = nn.ModuleDict({
+            m: nn.LayerNorm(in_dims[m]) if cfg.input_norm else nn.Identity() for m in MODALITIES
+        })
         self.proj = nn.ModuleDict({
             m: nn.Conv1d(in_dims[m], d, cfg.proj_kernel, padding=cfg.proj_kernel // 2)
             for m in MODALITIES
@@ -60,6 +71,7 @@ class BiSSMCL(nn.Module):
         # Eq. (2)-(4): positional + speaker embeddings (shared across modalities)
         self.pe = SinusoidalPE(d, cfg.max_len)
         self.spk = nn.Embedding(cfg.n_speakers, d)   # V_s · onehot(S_j)
+        nn.init.normal_(self.spk.weight, std=cfg.spk_init_std)
         # Sec 3.3.1: modality enhancement
         self.lrbm = nn.ModuleDict({
             m: nn.ModuleList([
@@ -69,7 +81,8 @@ class BiSSMCL(nn.Module):
             for m in MODALITIES
         })
         # Sec 3.3.2: modality fusion
-        self.mcaf = MCAF(d, cfg.n_heads, cfg.dropout, MODALITIES, cfg.mcaf_residual)
+        attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
+        self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, MODALITIES, cfg.mcaf_residual)
         # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
                                   for m in MODALITIES + ("x",)})
@@ -90,10 +103,13 @@ class BiSSMCL(nn.Module):
 
         H = {}
         for m in MODALITIES:
-            u = self.proj[m](feats[m].transpose(1, 2)).transpose(1, 2)   # U_m
+            u = self.proj[m](self.in_norm[m](feats[m]).transpose(1, 2)).transpose(1, 2)   # U_m
             u = (u + pos_spk) * mask.unsqueeze(-1)                       # Û_m, Eq. (5)
             for layer in self.lrbm[m]:
-                u = layer(u, lengths, mask)
+                if self.cfg.grad_ckpt and self.training and torch.is_grad_enabled():
+                    u = checkpoint(layer, u, lengths, mask)
+                else:
+                    u = layer(u, lengths, mask)
             H[m] = u                                                     # H_m
 
         O, H_F = self.mcaf(H, mask)
@@ -112,7 +128,7 @@ class BiSSMCL(nn.Module):
             if not p.requires_grad:
                 continue
             parts = name.split(".")
-            if parts[0] in ("proj", "lrbm", "cls") and parts[1] in MODALITIES:
+            if parts[0] in ("in_norm", "proj", "lrbm", "cls") and parts[1] in MODALITIES:
                 groups[parts[1]].append(p)
             else:  # mcaf.*, cls.x.*, spk.*
                 groups["fusion"].append(p)

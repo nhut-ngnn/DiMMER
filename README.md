@@ -15,14 +15,14 @@ Table 2 và Fig. 1 của bài. Phần trích đặc trưng được thay bằng:
 
 ```
 utterance i của hội thoại ─► [BERT | Wav2Vec2 | CLIP] (frozen) ─► x_m ∈ R^{L×d_m}
-  U_m  = Conv1D_m(x_m)                                   (Eq.1)  d_m → d=1024
+  U_m  = Conv1D_m(LN(x_m))                               (Eq.1)  d_m → d=1024, LN đầu vào: xem bên dưới
   Û_m  = U_m + PE + SE                                   (Eq.2-5) PE sin/cos, SE = Embedding(speaker), dùng chung
   ── LRBM_m (1 lớp, tham số riêng cho mỗi modality) ───────────────────────────────
   S'_m = Dropout(Linear(Mamba2_fwd(Linear(LN Û)) + Flip(Mamba2_bwd(Flip(Linear(LN Û))))) + LN Û) + Û   (Eq.10)
   H_m  = Linear(DwConv5(GELU(Linear(LN S'))) + GELU(...)) + S'                                        (Eq.11-12)
   ── MCAF ──────────────────────────────────────────────────────────────────────────
   H_F  = Linear([H_t; H_a; H_v])                         (Eq.13)
-  O_m  = LN(MHA_m(Q=H_m, K=H_F, V=H_F))                  (Eq.14)  8 head, 3 MHA riêng
+  O_m  = LN(MHA_m(Q=H_m, K=H_F, V=H_F) + H_m)            (Eq.14)  8 head, 3 MHA riêng; residual: xem bên dưới
   O_x  = O_t + O_a + O_v                                 (Eq.15)
   ── 4 classifier: Ŷ_t, Ŷ_a, Ŷ_v, Ŷ_x ─────────────────────────────────────────────
   L = γ1·CE(Ŷ_x) + γ2·Σ_m CE(Ŷ_m) + γ3·Σ_m (1/3)Σ_{k≠m} KL(P_m^τ ‖ P_k^τ)    (Eq.17-25), m∈{t,a,v}, k∈{t,a,v,x}
@@ -59,7 +59,9 @@ Với cấu hình của bài (d=1024, d_state=512) mô hình có khoảng **79M 
 | Vị trí Dropout trong Bi-SSM | Sau phép cộng residual (theo Fig. 1) | |
 | Eq.11 không có Linear/LN, còn Fig. 1 có | Theo Fig. 1 và Sec 4.2 (Pre-Norm, Linear-GELU-DwConv-Linear) | |
 | "5×5 depthwise conv" trên chuỗi 1D | Conv1d kernel 5, padding 2, chạy dọc trục utterance | `dw_kernel` |
-| MCAF có residual không | Không (đúng Eq.14) | `mcaf_residual=True` |
+| MCAF có residual không | **Có** (Eq.14 không có, xem "Sửa lỗi sụp lớp") | `mcaf_residual=False` hoặc `--paper_arch` |
+| Chuẩn hoá đặc trưng đầu vào | **LayerNorm** trước Conv1D của Eq.1 | `input_norm=False` hoặc `--paper_arch` |
+| Khởi tạo speaker embedding | N(0, 0.02²) (mặc định của PyTorch là N(0,1)) | `spk_init_std` hoặc `--paper_arch` |
 | Classifier "FC + GELU + Softmax" | Linear-GELU-Dropout-Linear | |
 | Hướng KL | Đúng Eq.21: KL(P_student ‖ P_teacher) | `--kl_direction kd` |
 | Gradient có đi qua teacher không | Không (detach, theo chuẩn mutual learning) | `--no_detach_teacher` |
@@ -90,6 +92,7 @@ python scripts/extract_features.py --manifest meld.jsonl --out feats/meld.pkl \
 # 2) Huấn luyện với siêu tham số Table 2
 python scripts/train.py --data feats/iemocap.pkl --dataset iemocap --epochs 50
 python scripts/train.py --data feats/meld.pkl    --dataset meld    --epochs 50
+# GPU dùng chung, bị OOM / CUDNN_STATUS_INTERNAL_ERROR: thêm --grad_ckpt (peak ~4 GB thay vì >8.5 GB)
 ```
 
 Dùng trực tiếp trong code:
@@ -100,6 +103,26 @@ model = BiSSMCL(BiSSMCLConfig(n_classes=6, n_speakers=2))
 logits = model({'t': T, 'a': A, 'v': V}, speakers, mask)          # dict t/a/v/x -> (B, L, C)
 loss, parts = bissm_cl_loss(logits, labels, mask, tau=1.0)
 ```
+
+## Sửa lỗi sụp lớp (mô hình chỉ đoán một lớp)
+
+Dựng đúng như bài viết (`--paper_arch`) với đặc trưng frozen BERT / Wav2Vec2 / CLIP, mô hình đoán **một lớp cho mọi
+utterance** trong khoảng 10 epoch đầu (IEMOCAP: acc 23.5, WF1 8.9, đúng bằng tỉ lệ lớp `fru`). Đặc trưng không có
+lỗi: chỉ một logistic regression trên từng modality đã đạt WF1 test 42 (text) / 43 (audio) / 27 (visual). Có hai
+nguyên nhân:
+
+1. **Tín hiệu nội dung bị PE + speaker embedding lấn át.** Sau Conv1D, độ lớn mỗi chiều của đặc trưng chỉ
+   khoảng 0.31 (text), 0.13 (audio), 0.025 (visual, CLIP đã chuẩn hoá L2). Trong khi đó PE khoảng 0.71 và speaker
+   embedding khởi tạo N(0,1) khoảng 1.0. Sau Pre-Norm, đầu vào của LRBM gần như chỉ còn vị trí + người nói, giống
+   nhau ở mọi hội thoại. Sửa: LayerNorm đặc trưng thô trước Conv1D và khởi tạo speaker embedding với std 0.02.
+2. **MCAF không có residual xoá thông tin riêng của từng utterance.** `O_m = LN(MHA(H_m, H_F, H_F))` chỉ là trung
+   bình có trọng số của `H_F`. Lúc khởi tạo, attention gần như đều, nên mọi utterance trong hội thoại nhận cùng một
+   vector. Sửa: `O_m = LN(MHA(H_m, H_F, H_F) + H_m)` (post-norm như Transformer gốc).
+
+| IEMOCAP, 30 epoch, seed 0, batch 16 | Valid WF1 tốt nhất | Test acc / WF1 tại epoch đó |
+|---|---|---|
+| `--paper_arch` | 53.1 | 42.1 / 36.7 (đoán 1 lớp suốt 10 epoch đầu) |
+| Mặc định (cả hai sửa đổi) | 63.4 | 59.5 / 58.0 (đủ 6 lớp từ epoch 2) |
 
 ## Lưu ý thực nghiệm
 

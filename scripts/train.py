@@ -54,7 +54,7 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--dataset", default="iemocap", choices=list(PRESETS))
     ap.add_argument("--epochs", type=int, default=50)
-    ap.add_argument("--batch_size", type=int)
+    ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--lr", type=float)
     ap.add_argument("--tau", type=float)
     ap.add_argument("--gammas", type=str, help="g1,g2,g3")
@@ -67,6 +67,10 @@ def main():
     ap.add_argument("--kl_direction", default="paper", choices=["paper", "kd"])
     ap.add_argument("--no_detach_teacher", action="store_true")
     ap.add_argument("--ssm_backend", default="auto", choices=["auto", "torch", "cuda"])
+    ap.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing (less GPU memory)")
+    ap.add_argument("--paper_arch", action="store_true",
+                    help="architecture exactly as written in the paper (no input LN, N(0,1) speaker "
+                         "embedding, no MCAF residual); collapses to one class with frozen features")
     ap.add_argument("--valid_ratio", type=float, default=0.1,
                     help="only used when the features have no 'valid' split")
     ap.add_argument("--grad_clip", type=float, default=0.0)
@@ -90,7 +94,7 @@ def main():
     mcfg = dict(preset["model"])
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"],
                 d_visual=data["dims"]["visual"], d_model=args.d_model, d_ffn=args.d_model,
-                d_state=args.d_state, ssm_backend=args.ssm_backend,
+                d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_classes=len(data["label_names"]))
     n_spk = 1 + int(max(max(d["speakers"]) for d in data["dialogues"].values()))
     mcfg["n_speakers"] = max(n_spk, mcfg.get("n_speakers", 1))
@@ -98,6 +102,8 @@ def main():
     mcfg["max_len"] = max(512, max_len)
     if args.dropout is not None:
         mcfg["dropout"] = args.dropout
+    if args.paper_arch:
+        mcfg.update(input_norm=False, spk_init_std=1.0, mcaf_residual=False)
     cfg = BiSSMCLConfig(**mcfg)
 
     model = BiSSMCL(cfg).to(dev)

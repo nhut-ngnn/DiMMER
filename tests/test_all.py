@@ -84,7 +84,7 @@ def test_bidirectional_context():
     d = collate([rand_dialogue(cfg, 10)])
     with torch.no_grad():
         y1 = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])["t"][0, 0]
-        d["t"][0, -1] += 3.0
+        d["t"][0, -1] += 3.0 * torch.randn(cfg.d_text)   # not a constant: input LN would cancel it
         y2 = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])["t"][0, 0]
     assert not torch.allclose(y1, y2)
 
