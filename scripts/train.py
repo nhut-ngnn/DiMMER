@@ -1,6 +1,9 @@
 """Train / evaluate BiSSM-CL on pre-extracted features.
 
   python scripts/train.py --data feats/iemocap_bert_w2v_clip.pkl --dataset iemocap --epochs 50
+  # IEMOCAP is evaluated leave-one-session-out by default: test on session 5 only, train on sessions 1-4
+  # with --valid_ratio of their dialogues held out for epoch selection
+  # (--loso_session N for another fold, 0 = train/valid/test split of the features)
   python scripts/train.py --data feats/meld_bert_w2v_clip.pkl    --dataset meld    --epochs 50
 """
 from __future__ import annotations
@@ -20,7 +23,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bissm_cl import PRESETS, BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
-from bissm_cl.data import DialogueDataset, collate, load_features, split_ids  # noqa: E402
+from bissm_cl.data import DialogueDataset, collate, load_features, loso_ids, split_ids  # noqa: E402
 
 
 def seed_all(s):
@@ -54,6 +57,8 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--dataset", default="iemocap", choices=list(PRESETS))
     ap.add_argument("--epochs", type=int, default=50)
+    ap.add_argument("--patience", type=int, default=10,
+                    help="stop when the selection WF1 has not improved for this many epochs (0 = off)")
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--lr", type=float)
     ap.add_argument("--tau", type=float)
@@ -71,8 +76,12 @@ def main():
     ap.add_argument("--paper_arch", action="store_true",
                     help="architecture exactly as written in the paper (no input LN, N(0,1) speaker "
                          "embedding, no MCAF residual); collapses to one class with frozen features")
+    ap.add_argument("--loso_session", type=int, default=5,
+                    help="IEMOCAP leave-one-session-out: test on this session only, train/valid on the "
+                         "other sessions; 0 = use the train/valid/test split stored in the features")
     ap.add_argument("--valid_ratio", type=float, default=0.1,
-                    help="only used when the features have no 'valid' split")
+                    help="fraction of the train dialogues held out as valid (LOSO, or features without "
+                         "a 'valid' split)")
     ap.add_argument("--grad_clip", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out_dir", default="runs")
@@ -89,7 +98,11 @@ def main():
     seed_all(args.seed)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     data = load_features(args.data)
-    train_ids, valid_ids, test_ids = split_ids(data, args.valid_ratio, args.seed)
+    loso = args.dataset == "iemocap" and args.loso_session > 0
+    if loso:
+        train_ids, valid_ids, test_ids = loso_ids(data["dialogues"], args.loso_session, args.valid_ratio, args.seed)
+    else:
+        train_ids, valid_ids, test_ids = split_ids(data, args.valid_ratio, args.seed)
 
     mcfg = dict(preset["model"])
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"],
@@ -117,7 +130,8 @@ def main():
     os.makedirs(run, exist_ok=True)
     json.dump({"model": cfg.to_dict(), "train": tr, "args": vars(args)}, open(f"{run}/config.json", "w"), indent=2)
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M | "
-          f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)} | device {dev}")
+          f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)}"
+          + (f" (LOSO, test = session {args.loso_session})" if loso else "") + f" | device {dev}")
 
     best, log = {"wf1": -1}, []
     ep_bar = tqdm(range(1, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
@@ -155,7 +169,11 @@ def main():
             best = {"wf1": crit, "epoch": ep, "test": te}
             torch.save({"model": model.state_dict(), "cfg": cfg.to_dict()}, f"{run}/best.pt")
         ep_bar.set_postfix(loss=f"{rec['loss']:.4f}", best_wf1=f"{best['wf1']:.2f}", best_ep=best["epoch"])
-    json.dump(log, open(f"{run}/log.json", "w"), indent=2)
+        json.dump(log, open(f"{run}/log.json", "w"), indent=2)
+        if args.patience and ep - best["epoch"] >= args.patience:
+            tqdm.write(f"early stop: {'valid' if valid_ids else 'test'} WF1 has not improved for "
+                       f"{args.patience} epochs")
+            break
     print(f"\nbest epoch {best['epoch']} (selected on {'valid' if valid_ids else 'test'} WF1)")
     print(f"test acc {best['test']['acc']:.2f} | test wf1 {best['test']['wf1']:.2f}")
     print(best["test"]["report"])

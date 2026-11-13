@@ -37,6 +37,26 @@ def split_ids(data: dict, valid_ratio: float = 0.1, seed: int = 0):
     return train, valid, test
 
 
+def session_of(dialogue_id: str) -> int:
+    return int(dialogue_id[3:5])  # 'Ses05F_impro01' -> 5
+
+
+def loso_ids(dialogue_ids, test_session: int = 5, valid_ratio: float = 0.1, seed: int = 0):
+    """IEMOCAP leave-one-session-out: test = `test_session` (used for testing only), train = the other
+    sessions, minus `valid_ratio` of their dialogues moved to valid (same draw as split_ids).
+
+    The session is read from the dialogue id, so the train/valid/test split stored in the features is ignored.
+    """
+    ids = sorted(dialogue_ids)
+    if not all(d.startswith("Ses") for d in ids):
+        raise ValueError("LOSO needs IEMOCAP dialogue ids ('Ses01F_impro01', ...)")
+    test = [d for d in ids if session_of(d) == test_session]
+    if not test:
+        raise ValueError(f"no dialogue of session {test_session}")
+    train = [d for d in ids if session_of(d) != test_session]
+    return split_ids({"splits": {"train": train, "test": test}}, valid_ratio, seed)
+
+
 class DialogueDataset(Dataset):
     def __init__(self, data: dict, ids: list):
         self.d = data["dialogues"]

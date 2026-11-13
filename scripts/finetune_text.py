@@ -6,7 +6,9 @@ frozen BERT/RoBERTa features are much weaker (IEMOCAP linear probe: ~45 WF1).
 Each utterance is encoded with its dialogue context, speaker-tagged (EmoBERTa-style):
   <s> F: past_k ... M: past_1 </s></s> F: target </s></s> M: future_1 ... </s>
 filling --max_length tokens with the nearest past / future utterances. The model is selected on
-the "valid" dialogues (the same split as train.py), so valid/test labels are never trained on.
+the "valid" dialogues of the manifest (same draw as train.py --loso_session 0), so valid/test labels are
+never trained on. --loso_session N splits by session instead, like train.py (test = session N, valid drawn
+from the other sessions).
 
 The output is a copy of --base_feats (written by extract_features.py) with the text features
 replaced by the <s> embedding of the fine-tuned model; audio / visual features are kept.
@@ -30,7 +32,7 @@ from sklearn.metrics import accuracy_score, f1_score
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bissm_cl.data import split_ids  # noqa: E402
+from bissm_cl.data import loso_ids, split_ids  # noqa: E402
 
 
 def build_inputs(dialogs: dict, tok, max_length: int, past: int, future: int):
@@ -99,6 +101,8 @@ def main():
     ap.add_argument("--grad_accum", type=int, default=2)
     ap.add_argument("--warmup", type=float, default=0.1)
     ap.add_argument("--valid_ratio", type=float, default=0.1)
+    ap.add_argument("--loso_session", type=int, default=0,
+                    help="IEMOCAP: test on this session, train/valid on the others (0 = manifest split)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--save_model", default=None, help="optional dir to save the fine-tuned model")
     args = ap.parse_args()
@@ -120,7 +124,10 @@ def main():
     sp = {}
     for did, utts in dialogs.items():
         sp.setdefault(utts[0]["split"], []).append(did)
-    train_d, valid_d, test_d = split_ids({"splits": sp}, args.valid_ratio, args.seed)   # same as train.py
+    if args.loso_session > 0:
+        train_d, valid_d, test_d = loso_ids(dialogs, args.loso_session, args.valid_ratio, args.seed)
+    else:
+        train_d, valid_d, test_d = split_ids({"splits": sp}, args.valid_ratio, args.seed)
     print(f"dialogues train/valid/test = {len(train_d)}/{len(valid_d)}/{len(test_d)}")
 
     utt = lambda ds: [u["utt_id"] for d in ds for u in dialogs[d]]  # noqa: E731

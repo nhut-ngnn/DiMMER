@@ -67,8 +67,8 @@ Với cấu hình của bài (d=1024, d_state=512) mô hình có khoảng **79M 
 | Gradient có đi qua teacher không | Không (detach, theo chuẩn mutual learning) | `--no_detach_teacher` |
 | Nhân τ² | Không | `tau_sq=True` |
 | LR scheduler | none | `--scheduler cosine/step` |
-| Số epoch | 50 (theo trục x của Fig. 2) | `--epochs` |
-| Validation cho IEMOCAP | 10% hội thoại train, chia sẵn trong manifest (train/valid/test) | `build_iemocap_manifest.py --valid_ratio --seed` |
+| Số epoch | Tối đa 50 (theo trục x của Fig. 2), dừng sớm khi valid WF1 không tăng sau 10 epoch | `--epochs`, `--patience` (0 = tắt) |
+| Validation cho IEMOCAP | LOSO: session 5 chỉ dùng để test (31 hội thoại). Session 1-4 chia train / valid: 10% hội thoại (ngẫu nhiên theo seed) làm valid để chọn epoch | `--loso_session N` cho fold khác, `--valid_ratio --seed`; `--loso_session 0` dùng split train/valid/test lưu trong đặc trưng |
 | Speaker id trên MELD | Theo tên, toàn dataset (Eq.3) | `--speaker_mode local` |
 
 **Lưu ý về 4 optimizer.** Adam lưu moment riêng cho từng tham số. Vì vậy 4 Adam dùng cùng lr, cùng scheduler và
@@ -90,7 +90,7 @@ python scripts/extract_features.py --manifest meld.jsonl --out feats/meld.pkl \
     --labels neutral,surprise,fear,sadness,joy,disgust,anger --device cuda
 
 # 2) Huấn luyện với siêu tham số Table 2
-python scripts/train.py --data feats/iemocap.pkl --dataset iemocap --epochs 50
+python scripts/train.py --data feats/iemocap.pkl --dataset iemocap --epochs 50   # LOSO: train/valid S1-4, test S5
 python scripts/train.py --data feats/meld.pkl    --dataset meld    --epochs 50
 # GPU dùng chung, bị OOM / CUDNN_STATUS_INTERNAL_ERROR: thêm --grad_ckpt (peak ~4 GB thay vì >8.5 GB)
 ```
@@ -119,7 +119,7 @@ nguyên nhân:
    bình có trọng số của `H_F`. Lúc khởi tạo, attention gần như đều, nên mọi utterance trong hội thoại nhận cùng một
    vector. Sửa: `O_m = LN(MHA(H_m, H_F, H_F) + H_m)` (post-norm như Transformer gốc).
 
-| IEMOCAP, 30 epoch, seed 0, batch 16 | Valid WF1 tốt nhất | Test acc / WF1 tại epoch đó |
+| IEMOCAP, 30 epoch, seed 0, batch 16, `--loso_session 0` | Valid WF1 tốt nhất | Test acc / WF1 tại epoch đó |
 |---|---|---|
 | `--paper_arch` | 53.1 | 42.1 / 36.7 (đoán 1 lớp suốt 10 epoch đầu) |
 | Mặc định (cả hai sửa đổi) | 63.4 | 59.5 / 58.0 (đủ 6 lớp từ epoch 2) |

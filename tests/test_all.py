@@ -9,7 +9,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bissm_cl import BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
-from bissm_cl.data import collate  # noqa: E402
+from bissm_cl.data import collate, loso_ids  # noqa: E402
 from bissm_cl.mamba2 import Mamba2Torch, ssd_chunked, ssd_sequential_reference  # noqa: E402
 from bissm_cl.modules import flip_padded  # noqa: E402
 
@@ -123,6 +123,14 @@ def test_overfit_tiny():
         pred = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])["x"].argmax(-1)
     acc = (pred[batch["mask"]] == batch["labels"][batch["mask"]]).float().mean().item()
     assert acc > 0.95, acc
+
+
+def test_loso_ids():
+    ids = [f"Ses0{s}{g}_impro0{i}" for s in range(1, 6) for g in "FM" for i in range(1, 3)]
+    train, valid, test = loso_ids(ids, 5, valid_ratio=0.25)
+    assert len(test) == 4 and all(d.startswith("Ses05") for d in test)
+    assert len(valid) == 4 and not any(d.startswith("Ses05") for d in train + valid)
+    assert sorted(train + valid + test) == sorted(ids)
 
 
 def test_encoders_tiny_random():

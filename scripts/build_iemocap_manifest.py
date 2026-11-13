@@ -19,7 +19,8 @@ Protocol (same as DialogueRNN / MMGCN, Table 1 of BiSSM-CL):
     unlabeled context (label "xxx", ignored by the loss).
   * Sessions 1-4 -> "train" (120 dialogues, 5,810 utt.), Session 5 -> "test" (31 dialogues, 1,623 utt.).
     --valid_ratio (default 10%) of the train dialogues are then moved to "valid" (random, --seed), so the
-    manifest has 3 splits: train / valid / test. train.py uses that "valid" split as is.
+    manifest has 3 splits: train / valid / test. train.py uses them only with --loso_session 0; by default it
+    re-splits by session (leave-one-session-out, same valid draw), which gives the same split for session 5.
 
 Usage:
   # step 1: look at which side the female actor is on in each session
