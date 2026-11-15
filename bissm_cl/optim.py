@@ -1,5 +1,5 @@
-"""Branch-wise optimizers (Sec. 4.2): 3 Adam for t/a/v branches + 1 Adam for fusion,
-each with its own LR scheduler."""
+"""Branch-wise optimizers (Sec. 4.2): 3 Adam for t/a/v branches + 1 Adam for fusion (constant lr,
+no scheduler)."""
 from __future__ import annotations
 
 import torch
@@ -7,7 +7,7 @@ import torch
 
 class MultiOptimizer:
     def __init__(self, model, lr: float, lrs: dict | None = None, weight_decay: float = 0.0,
-                 scheduler: str = "none", epochs: int = 50, mode: str = "independent"):
+                 mode: str = "independent", optimizer: str = "adam"):
         """mode: 'independent' (4 optimizers, paper default), 'hybrid' (2: unimodal / fusion),
         'shared' (1) -> the three settings ablated in Table 6."""
         lrs = lrs or {}
@@ -17,16 +17,11 @@ class MultiOptimizer:
         elif mode == "shared":
             groups = {"all": [p for g in groups.values() for p in g]}
         self.groups = groups
+        opt_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[optimizer]
         self.opts = {
-            g: torch.optim.Adam(ps, lr=lrs.get(g, lr), weight_decay=weight_decay)
+            g: opt_cls(ps, lr=lrs.get(g, lr), weight_decay=weight_decay)
             for g, ps in groups.items() if ps
         }
-        self.scheds = {}
-        for g, o in self.opts.items():
-            if scheduler == "cosine":
-                self.scheds[g] = torch.optim.lr_scheduler.CosineAnnealingLR(o, T_max=epochs)
-            elif scheduler == "step":
-                self.scheds[g] = torch.optim.lr_scheduler.StepLR(o, step_size=max(1, epochs // 3), gamma=0.5)
 
     def zero_grad(self):
         for o in self.opts.values():
@@ -35,10 +30,6 @@ class MultiOptimizer:
     def step(self):
         for o in self.opts.values():
             o.step()
-
-    def epoch_end(self):
-        for s in self.scheds.values():
-            s.step()
 
     @torch.no_grad()
     def grad_norms(self) -> dict:

@@ -96,6 +96,9 @@ def main():
     ap.add_argument("--audio_model", default="facebook/wav2vec2-base")
     ap.add_argument("--audio_layers", default="-1")
     ap.add_argument("--visual_model", default="openai/clip-vit-base-patch32")
+    ap.add_argument("--visual_embed", default="proj", choices=["proj", "pooled"],
+                    help="proj: CLIP image embedding (512 for ViT-B/32); pooled: output before the "
+                         "projection (1024 for ViT-L/14)")
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--speaker_mode", default="global", choices=["global", "local"],
                     help="global: one id per speaker name in the dataset (Eq. 3); "
@@ -105,7 +108,10 @@ def main():
                     help="pickle to copy the other modalities from (required unless --modalities t,a,v)")
     ap.add_argument("--batch_size", type=int, default=32)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--no_cudnn", action="store_true", help="needed on old GPUs (e.g. K80)")
     args = ap.parse_args()
+    if args.no_cudnn:
+        torch.backends.cudnn.enabled = False
 
     label_names = args.labels.split(",")
     lab2id = {n: i for i, n in enumerate(label_names)}
@@ -130,7 +136,7 @@ def main():
     dev = torch.device(args.device)
     te = BertTextEncoder(args.text_model, args.text_pooling, ints(args.text_layers)).to(dev) if "t" in mods else None
     ae = Wav2Vec2AudioEncoder(args.audio_model, ints(args.audio_layers)).to(dev) if "a" in mods else None
-    ve = ClipVisualEncoder(args.visual_model).to(dev) if "v" in mods else None
+    ve = ClipVisualEncoder(args.visual_model, embed=args.visual_embed).to(dev) if "v" in mods else None
     sep = f" {te.tok.sep_token} " if te and te.tok.sep_token else " "
 
     spk_vocab: dict = {}

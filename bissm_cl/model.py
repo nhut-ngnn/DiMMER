@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, asdict
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .modules import LRBM, MCAF, Classifier, SinusoidalPE
@@ -36,6 +37,8 @@ class BiSSMCLConfig:
     spk_init_std: float = 0.02     # init std of the speaker embedding (nn.Embedding default: 1)
     mcaf_residual: bool = True     # O_m = LN(MHA(H_m, H_F, H_F) + H_m); Eq. (14) has no residual
     attn_dropout: float | None = None  # dropout on MCAF attention weights (None -> dropout)
+    modality_dropout: float = 0.0  # training: per dialogue, prob. of zeroing one random modality's input
+    input_dropout: float = 0.0     # dropout on the (normalised) input features, before Eq. (1)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
     # Mamba2
     d_state: int = 512             # Table 2
@@ -101,9 +104,16 @@ class BiSSMCL(nn.Module):
         B, L = mask.shape
         pos_spk = self.pe(L).unsqueeze(0) + self.spk(speakers.clamp(min=0))
 
+        keep = {m: 1.0 for m in MODALITIES}
+        if self.training and self.cfg.modality_dropout > 0:
+            drop = torch.rand(B, device=mask.device) < self.cfg.modality_dropout
+            which = torch.randint(len(MODALITIES), (B,), device=mask.device)
+            keep = {m: (~(drop & (which == i))).float().view(B, 1, 1) for i, m in enumerate(MODALITIES)}
+
         H = {}
         for m in MODALITIES:
-            u = self.proj[m](self.in_norm[m](feats[m]).transpose(1, 2)).transpose(1, 2)   # U_m
+            x = F.dropout(self.in_norm[m](feats[m] * keep[m]), self.cfg.input_dropout, self.training)
+            u = self.proj[m](x.transpose(1, 2)).transpose(1, 2)              # U_m
             u = (u + pos_spk) * mask.unsqueeze(-1)                       # Û_m, Eq. (5)
             for layer in self.lrbm[m]:
                 if self.cfg.grad_ckpt and self.training and torch.is_grad_enabled():

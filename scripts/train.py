@@ -1,6 +1,10 @@
 """Train / evaluate BiSSM-CL on pre-extracted features.
 
-  python scripts/train.py --data feats/iemocap_bert_w2v_clip.pkl --dataset iemocap --epochs 50
+  python scripts/train.py --data feats/iemocap_rft_wavlm.pkl --dataset iemocap --epochs 50
+  # defaults on IEMOCAP (3 seeds: valid WF1 72.26, test session 5 WA 70.59 / WF1 70.53 +- 0.71): d_model 256,
+  # d_state 64, input dropout 0.3, gammas 1,0.25,0.5, KL without detached teacher, on fine-tuned RoBERTa-large text +
+  # WavLM-large (layers 12-19) audio + CLIP-B.
+  # Paper: --d_model 1024 --d_state 512 --input_dropout 0 --gammas 1,1,1 --detach_teacher
   # IEMOCAP is evaluated leave-one-session-out by default: test on session 5 only, train on sessions 1-4
   # with --valid_ratio of their dialogues held out for epoch selection
   # (--loso_session N for another fold, 0 = train/valid/test split of the features)
@@ -17,7 +21,8 @@ import time
 
 import numpy as np
 import torch
-from sklearn.metrics import accuracy_score, classification_report, f1_score
+import torch.nn.functional as F
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, classification_report, f1_score
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -37,14 +42,21 @@ def to_dev(batch, dev):
 @torch.no_grad()
 def evaluate(model, loader, dev, label_names, desc="eval"):
     model.eval()
-    ys, ps = [], []
+    ys, probs, nll = [], {h: [] for h in "xtav"}, 0.0
     for b in tqdm(loader, desc=desc, leave=False, dynamic_ncols=True):
         b = to_dev(b, dev)
         logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
         valid = b["mask"] & (b["labels"] >= 0)
-        ys.append(b["labels"][valid].cpu()); ps.append(logits["x"].argmax(-1)[valid].cpu())
-    y, p = torch.cat(ys).numpy(), torch.cat(ps).numpy()
-    res = {"acc": 100 * accuracy_score(y, p), "wf1": 100 * f1_score(y, p, average="weighted")}
+        ys.append(b["labels"][valid].cpu())
+        nll += F.cross_entropy(logits["x"][valid], b["labels"][valid], reduction="sum").item()
+        for h in probs:
+            probs[h].append(logits[h].softmax(-1)[valid].cpu())
+    y, prob = torch.cat(ys).numpy(), torch.cat(probs["x"]).numpy()
+    p = prob.argmax(-1)
+    # WA = accuracy over utterances, UA = mean per-class recall, WF1 = support-weighted F1
+    res = {"wa": 100 * accuracy_score(y, p), "ua": 100 * balanced_accuracy_score(y, p),
+           "wf1": 100 * f1_score(y, p, average="weighted"),
+           "loss": nll / len(y), "y": y, "probs": prob, "head_probs": {h: torch.cat(v).numpy() for h, v in probs.items() if h != "x"}}
     per = f1_score(y, p, average=None, labels=list(range(len(label_names))), zero_division=0)
     res["per_class_f1"] = {n: round(100 * float(v), 2) for n, v in zip(label_names, per)}
     res["report"] = classification_report(y, p, labels=list(range(len(label_names))),
@@ -57,20 +69,28 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--dataset", default="iemocap", choices=list(PRESETS))
     ap.add_argument("--epochs", type=int, default=50)
-    ap.add_argument("--patience", type=int, default=10,
-                    help="stop when the selection WF1 has not improved for this many epochs (0 = off)")
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--lr", type=float)
     ap.add_argument("--tau", type=float)
-    ap.add_argument("--gammas", type=str, help="g1,g2,g3")
+    ap.add_argument("--gammas", type=str, help="g1,g2,g3 (IEMOCAP default 1,0.25,0.5; paper 1,1,1)")
     ap.add_argument("--dropout", type=float)
-    ap.add_argument("--d_model", type=int, default=1024)
-    ap.add_argument("--d_state", type=int, default=512)
+    ap.add_argument("--d_model", type=int, default=256, help="paper: 1024")
+    ap.add_argument("--d_state", type=int, default=64, help="paper: 512")
+    ap.add_argument("--n_layers", type=int, default=1, help="LRBM layers per modality")
+    ap.add_argument("--modality_dropout", type=float, default=0.0,
+                    help="training: per dialogue, probability of zeroing the input of one random modality")
+    ap.add_argument("--input_dropout", type=float, default=0.3, help="dropout on the input features")
+    ap.add_argument("--label_smoothing", type=float, default=0.0)
+    ap.add_argument("--class_weights", default="none", choices=["none", "inv", "sqrt_inv"],
+                    help="cross-entropy class weights from the train label frequencies (normalised to mean 1)")
+    ap.add_argument("--tau_sq", action="store_true", help="multiply the KL terms by tau^2 (Hinton scaling)")
+    ap.add_argument("--optimizer", default="adam", choices=["adam", "adamw"])
     ap.add_argument("--weight_decay", type=float, default=0.0)
-    ap.add_argument("--scheduler", default="none", choices=["none", "cosine", "step"])
     ap.add_argument("--optim_mode", default="independent", choices=["independent", "hybrid", "shared"])
     ap.add_argument("--kl_direction", default="paper", choices=["paper", "kd"])
-    ap.add_argument("--no_detach_teacher", action="store_true")
+    ap.add_argument("--detach_teacher", action="store_true",
+                    help="stop gradients through the teacher distributions of the KL terms (the default "
+                         "before 2026-11-14); default: gradients flow both ways")
     ap.add_argument("--ssm_backend", default="auto", choices=["auto", "torch", "cuda"])
     ap.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing (less GPU memory)")
     ap.add_argument("--paper_arch", action="store_true",
@@ -83,7 +103,15 @@ def main():
                     help="fraction of the train dialogues held out as valid (LOSO, or features without "
                          "a 'valid' split)")
     ap.add_argument("--grad_clip", type=float, default=0.0)
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--select", default="wf1_loss", choices=["wf1_loss", "wf1"],
+                    help="best epoch: wf1_loss = lowest valid loss (CE of the fused head) among the epochs whose "
+                         "valid WF1 is within --wf1_tol of the best valid WF1 so far; wf1 = highest valid WF1")
+    ap.add_argument("--wf1_tol", type=float, default=0.5,
+                    help="WF1 points treated as a tie (12 valid dialogues: smaller gaps are mostly noise)")
+    ap.add_argument("--seed", type=int, default=0, help="model init / data order")
+    ap.add_argument("--split_seed", type=int, default=0, help="draw of the valid dialogues")
+    ap.add_argument("--no_cudnn", action="store_true", help="needed on old GPUs (e.g. K80)")
+    ap.add_argument("--tag", default="", help="added to the run directory name")
     ap.add_argument("--out_dir", default="runs")
     args = ap.parse_args()
 
@@ -96,18 +124,23 @@ def main():
         tr["gammas"] = tuple(float(x) for x in args.gammas.split(","))
 
     seed_all(args.seed)
+    if args.no_cudnn:
+        torch.backends.cudnn.enabled = False
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     data = load_features(args.data)
     loso = args.dataset == "iemocap" and args.loso_session > 0
     if loso:
-        train_ids, valid_ids, test_ids = loso_ids(data["dialogues"], args.loso_session, args.valid_ratio, args.seed)
+        train_ids, valid_ids, test_ids = loso_ids(data["dialogues"], args.loso_session, args.valid_ratio,
+                                                  args.split_seed)
     else:
-        train_ids, valid_ids, test_ids = split_ids(data, args.valid_ratio, args.seed)
+        train_ids, valid_ids, test_ids = split_ids(data, args.valid_ratio, args.split_seed)
 
     mcfg = dict(preset["model"])
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"],
                 d_visual=data["dims"]["visual"], d_model=args.d_model, d_ffn=args.d_model,
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
+                n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout,
+                input_dropout=args.input_dropout,
                 n_classes=len(data["label_names"]))
     n_spk = 1 + int(max(max(d["speakers"]) for d in data["dialogues"].values()))
     mcfg["n_speakers"] = max(n_spk, mcfg.get("n_speakers", 1))
@@ -120,20 +153,29 @@ def main():
     cfg = BiSSMCLConfig(**mcfg)
 
     model = BiSSMCL(cfg).to(dev)
-    opt = MultiOptimizer(model, lr=tr["lr"], weight_decay=args.weight_decay,
-                         scheduler=args.scheduler, epochs=args.epochs, mode=args.optim_mode)
+    class_w = None
+    if args.class_weights != "none":
+        cnt = np.bincount([l for i in train_ids for l in data["dialogues"][i]["labels"] if l >= 0],
+                          minlength=cfg.n_classes).astype(np.float64)
+        w = 1.0 / np.maximum(cnt, 1)
+        w = np.sqrt(w) if args.class_weights == "sqrt_inv" else w
+        class_w = torch.tensor(w / w.mean(), dtype=torch.float32, device=dev)
+    opt = MultiOptimizer(model, lr=tr["lr"], weight_decay=args.weight_decay, mode=args.optim_mode,
+                         optimizer=args.optimizer)
     mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids), batch_size=tr["batch_size"],  # noqa: E731
                                     shuffle=sh, collate_fn=collate)
     train_dl, valid_dl, test_dl = mk(train_ids, True), mk(valid_ids, False), mk(test_ids, False)
 
-    run = os.path.join(args.out_dir, f"{args.dataset}_seed{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
+    name = "_".join(x for x in (args.dataset, args.tag, f"seed{args.seed}", time.strftime("%Y%m%d-%H%M%S")) if x)
+    run = os.path.join(args.out_dir, name)
     os.makedirs(run, exist_ok=True)
     json.dump({"model": cfg.to_dict(), "train": tr, "args": vars(args)}, open(f"{run}/config.json", "w"), indent=2)
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M | "
           f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)}"
           + (f" (LOSO, test = session {args.loso_session})" if loso else "") + f" | device {dev}")
 
-    best, log = {"wf1": -1}, []
+    best, log, cand = {"epoch": None}, [], {}   # cand: epoch -> (wf1, loss, state, valid, test)
+    tol = args.wf1_tol if args.select == "wf1_loss" else 0.0
     ep_bar = tqdm(range(1, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
     for ep in ep_bar:
         model.train()
@@ -144,7 +186,9 @@ def main():
             logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
             loss, parts = bissm_cl_loss(logits, b["labels"], b["mask"], tau=tr["tau"], gammas=tr["gammas"],
                                         kl_direction=args.kl_direction,
-                                        detach_teacher=not args.no_detach_teacher)
+                                        detach_teacher=args.detach_teacher,
+                                        label_smoothing=args.label_smoothing, class_weights=class_w,
+                                        tau_sq=args.tau_sq)
             opt.zero_grad()
             loss.backward()
             if args.grad_clip > 0:
@@ -154,28 +198,45 @@ def main():
             lv = loss.item()
             tot += lv
             pbar.set_postfix(loss=f"{lv:.4f}")
-        opt.epoch_end()
         va = evaluate(model, valid_dl, dev, data["label_names"], "valid") if valid_ids else None
         te = evaluate(model, test_dl, dev, data["label_names"], "test")
-        crit = va["wf1"] if va else te["wf1"]
+        sel = va or te
         rec = {"epoch": ep, "loss": tot / len(train_dl), "grad_norm": gn, "time": time.time() - t0,
-               "valid": {k: va[k] for k in ("acc", "wf1")} if va else None,
-               "test": {k: te[k] for k in ("acc", "wf1", "per_class_f1")}}
+               "valid": {k: va[k] for k in ("wa", "ua", "wf1", "loss")} if va else None,
+               "test": {k: te[k] for k in ("wa", "ua", "wf1", "loss", "per_class_f1")}}
         log.append(rec)
         tqdm.write(f"ep {ep:3d} | loss {rec['loss']:.4f} | "
-                   + (f"valid acc {va['acc']:.2f} wf1 {va['wf1']:.2f} | " if va else "")
-                   + f"test acc {te['acc']:.2f} wf1 {te['wf1']:.2f} | {rec['time']:.1f}s")
-        if crit > best["wf1"]:
-            best = {"wf1": crit, "epoch": ep, "test": te}
-            torch.save({"model": model.state_dict(), "cfg": cfg.to_dict()}, f"{run}/best.pt")
+                   + (f"valid WA {va['wa']:.2f} UA {va['ua']:.2f} WF1 {va['wf1']:.2f} loss {va['loss']:.4f} | "
+                      if va else "")
+                   + f"test WA {te['wa']:.2f} UA {te['ua']:.2f} WF1 {te['wf1']:.2f} | {rec['time']:.1f}s")
+        # keep every epoch that can still be selected (WF1 within tol of the best WF1 so far)
+        cand[ep] = (sel["wf1"], sel["loss"], {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+                    va, te)
+        top = max(c[0] for c in cand.values())
+        cand = {e: c for e, c in cand.items() if c[0] >= top - tol}
+        if args.select == "wf1_loss":
+            pick = min(cand, key=lambda e: (cand[e][1], e))
+        else:
+            pick = min(cand, key=lambda e: (-cand[e][0], e))       # earliest epoch with the highest WF1
+        if pick != best["epoch"]:
+            wf1, vloss, state, va, te = cand[pick]
+            best = {"wf1": wf1, "loss": vloss, "epoch": pick, "test": te}
+            torch.save({"model": state, "cfg": cfg.to_dict()}, f"{run}/best.pt")
+            heads = {f"{s}_probs_{h}": r["head_probs"][h] for s, r in (("test", te), ("valid", va)) if r
+                     for h in "tav"}
+            np.savez(f"{run}/best_probs.npz", label_names=np.array(data["label_names"]),
+                     test_y=te["y"], test_probs=te["probs"],
+                     **({"valid_y": va["y"], "valid_probs": va["probs"]} if va else {}), **heads)
         ep_bar.set_postfix(loss=f"{rec['loss']:.4f}", best_wf1=f"{best['wf1']:.2f}", best_ep=best["epoch"])
         json.dump(log, open(f"{run}/log.json", "w"), indent=2)
-        if args.patience and ep - best["epoch"] >= args.patience:
-            tqdm.write(f"early stop: {'valid' if valid_ids else 'test'} WF1 has not improved for "
-                       f"{args.patience} epochs")
-            break
-    print(f"\nbest epoch {best['epoch']} (selected on {'valid' if valid_ids else 'test'} WF1)")
-    print(f"test acc {best['test']['acc']:.2f} | test wf1 {best['test']['wf1']:.2f}")
+    json.dump({"best_epoch": best["epoch"], "select": args.select, "select_wf1": best["wf1"],
+               "select_loss": best["loss"],
+               "test": {k: best["test"][k] for k in ("wa", "ua", "wf1", "per_class_f1")}},
+              open(f"{run}/summary.json", "w"), indent=2)
+    rule = (f"lowest loss among WF1 within {tol} of the best" if args.select == "wf1_loss" else "highest WF1")
+    print(f"\nbest epoch {best['epoch']} (selected on {'valid' if valid_ids else 'test'}: {rule}; "
+          f"WF1 {best['wf1']:.2f}, loss {best['loss']:.4f})")
+    print(f"test WA {best['test']['wa']:.2f} | UA {best['test']['ua']:.2f} | WF1 {best['test']['wf1']:.2f}")
     print(best["test"]["report"])
 
 

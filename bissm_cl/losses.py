@@ -15,9 +15,10 @@ def bissm_cl_loss(
     tau: float = 1.0,
     gammas=(1.0, 1.0, 1.0),
     kl_direction: str = "paper",
-    detach_teacher: bool = True,
+    detach_teacher: bool = False,
     tau_sq: bool = False,
     class_weights: torch.Tensor | None = None,
+    label_smoothing: float = 0.0,
 ):
     """
     L = g1 * L_task + g2 * sum_m L_m^ce + g3 * sum_m L_m^cl    (Eq. 25)
@@ -28,16 +29,18 @@ def bissm_cl_loss(
       'paper' -> KL(P_student || P_teacher) = sum p_m log(p_m/p_k), exactly Eq. (21)
       'kd'    -> KL(P_teacher || P_student), the usual Hinton-KD direction
     detach_teacher: stop gradients through the teacher distribution (standard in
-      mutual learning; the paper does not say). Set False to let every pair
-      exchange gradients both ways.
+      mutual learning; the paper does not say). Default False: every pair exchanges
+      gradients both ways, so the fused head x is also pulled towards t / a / v
+      (IEMOCAP, 8 paired seeds: valid higher in 7/8, test WF1 70.15 +- 0.41 vs 69.51 +- 1.05).
     tau_sq: multiply KL by tau^2 (Hinton scaling; not mentioned in the paper).
     """
     valid = mask.bool() & (labels >= 0)
     y = labels[valid]
     z = {m: logits[m][valid] for m in ALL}
 
-    l_task = F.cross_entropy(z["x"], y, weight=class_weights)              # Eq. (17)
-    l_ce = {m: F.cross_entropy(z[m], y, weight=class_weights) for m in UNI}  # Eq. (19)
+    ce = lambda z_: F.cross_entropy(z_, y, weight=class_weights, label_smoothing=label_smoothing)  # noqa: E731
+    l_task = ce(z["x"])                                                     # Eq. (17)
+    l_ce = {m: ce(z[m]) for m in UNI}                                       # Eq. (19)
 
     logp = {m: F.log_softmax(z[m] / tau, dim=-1) for m in ALL}              # Eq. (20)
 

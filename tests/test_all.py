@@ -108,6 +108,21 @@ def test_train_step_all_groups_get_grads():
     assert set(parts) == {"task", "ce_t", "ce_a", "ce_v", "cl_t", "cl_a", "cl_v"}
 
 
+def test_modality_dropout_only_in_training():
+    cfg = small_cfg(modality_dropout=1.0)
+    model, ref = BiSSMCL(cfg), BiSSMCL(small_cfg())
+    ref.load_state_dict(model.state_dict())
+    d = collate([rand_dialogue(cfg, n) for n in (6, 9)])
+    with torch.no_grad():
+        a = model.eval()({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
+        b = ref.eval()({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
+    assert all(torch.allclose(a[k], b[k]) for k in a)
+    logits = model.train()({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
+    loss, _ = bissm_cl_loss(logits, d["labels"], d["mask"], label_smoothing=0.1)
+    loss.backward()
+    assert torch.isfinite(loss)
+
+
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)
@@ -168,6 +183,8 @@ def test_encoders_tiny_random():
     img = Image.fromarray((np.random.rand(48, 48, 3) * 255).astype("uint8"))
     out = ve([[img, img, img], [], [img]])
     assert out.shape == (3, 16) and out[1].abs().sum() == 0
+    ve = ClipVisualEncoder(model=clip, processor=proc, embed="pooled")
+    assert ve.dim == 32 and ve([[img], [img, img]]).shape == (2, 32)
 
 
 if __name__ == "__main__":

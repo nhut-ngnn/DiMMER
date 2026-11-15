@@ -28,11 +28,24 @@ import sys
 
 import numpy as np
 import torch
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bissm_cl.data import loso_ids, split_ids  # noqa: E402
+
+
+class LoRALinear(torch.nn.Module):
+    """y = W x + B A x * alpha / r with W frozen; B starts at 0, so training starts from the pretrained model."""
+
+    def __init__(self, base: torch.nn.Linear, r: int, alpha: float):
+        super().__init__()
+        self.base, self.scale = base, alpha / r
+        self.A = torch.nn.Parameter(torch.randn(r, base.in_features) * 0.02)
+        self.B = torch.nn.Parameter(torch.zeros(base.out_features, r))
+
+    def forward(self, x):
+        return self.base(x) + (x @ self.A.t() @ self.B.t()) * self.scale
 
 
 def build_inputs(dialogs: dict, tok, max_length: int, past: int, future: int):
@@ -100,10 +113,16 @@ def main():
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--grad_accum", type=int, default=2)
     ap.add_argument("--warmup", type=float, default=0.1)
+    ap.add_argument("--freeze_layers", type=int, default=0,
+                    help="freeze the embeddings and the first N encoder layers (less GPU memory)")
+    ap.add_argument("--lora_r", type=int, default=0,
+                    help="> 0: freeze the whole encoder and train rank-r LoRA adapters on the attention "
+                         "q/k/v/output projections + the classifier (~2 GB of GPU memory for roberta-large)")
     ap.add_argument("--valid_ratio", type=float, default=0.1)
     ap.add_argument("--loso_session", type=int, default=0,
                     help="IEMOCAP: test on this session, train/valid on the others (0 = manifest split)")
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0, help="model init / data order")
+    ap.add_argument("--split_seed", type=int, default=0, help="draw of the valid dialogues (as train.py)")
     ap.add_argument("--save_model", default=None, help="optional dir to save the fine-tuned model")
     args = ap.parse_args()
 
@@ -125,9 +144,9 @@ def main():
     for did, utts in dialogs.items():
         sp.setdefault(utts[0]["split"], []).append(did)
     if args.loso_session > 0:
-        train_d, valid_d, test_d = loso_ids(dialogs, args.loso_session, args.valid_ratio, args.seed)
+        train_d, valid_d, test_d = loso_ids(dialogs, args.loso_session, args.valid_ratio, args.split_seed)
     else:
-        train_d, valid_d, test_d = split_ids({"splits": sp}, args.valid_ratio, args.seed)
+        train_d, valid_d, test_d = split_ids({"splits": sp}, args.valid_ratio, args.split_seed)
     print(f"dialogues train/valid/test = {len(train_d)}/{len(valid_d)}/{len(test_d)}")
 
     utt = lambda ds: [u["utt_id"] for d in ds for u in dialogs[d]]  # noqa: E731
@@ -140,7 +159,26 @@ def main():
     inputs = build_inputs(dialogs, tok, args.max_length, args.past, args.future)
     model = AutoModelForSequenceClassification.from_pretrained(args.model, num_labels=len(label_names)).to(dev)
     model.gradient_checkpointing_enable()
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    if args.freeze_layers:
+        base = getattr(model, model.base_model_prefix)
+        for m in [base.embeddings, *base.encoder.layer[: args.freeze_layers]]:
+            m.requires_grad_(False)
+            if dev.type == "cuda":
+                m.half()   # runs in fp16 under autocast anyway: halve its memory
+        model.enable_input_require_grads()  # else the checkpointed layers above get no gradient
+    if args.lora_r:
+        base = getattr(model, model.base_model_prefix)
+        base.requires_grad_(False)
+        if dev.type == "cuda":
+            base.half()
+        for layer in base.encoder.layer:
+            att = layer.attention
+            for parent, name in ((att.self, "query"), (att.self, "key"), (att.self, "value"), (att.output, "dense")):
+                setattr(parent, name, LoRALinear(getattr(parent, name), args.lora_r, 2 * args.lora_r).to(dev))
+        model.enable_input_require_grads()
+        print(f"LoRA r={args.lora_r}: {sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.1f}M "
+              f"trainable parameters")
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.01)
     n_steps = args.epochs * ((len(tr_keys) + args.batch_size - 1) // args.batch_size) // args.grad_accum
     sched = get_linear_schedule_with_warmup(opt, int(args.warmup * n_steps), n_steps)
     scaler = torch.cuda.amp.GradScaler(enabled=dev.type == "cuda")
@@ -162,14 +200,16 @@ def main():
         p, _ = run(model, va_keys, inputs, labels, 2 * args.batch_size, tok.pad_token_id, dev, "valid")
         y = [labels[k] for k in va_keys]
         wf1 = 100 * f1_score(y, p, average="weighted")
-        tqdm.write(f"ep {ep} | valid acc {100 * accuracy_score(y, p):.2f} wf1 {wf1:.2f}")
+        tqdm.write(f"ep {ep} | valid WA {100 * accuracy_score(y, p):.2f} UA {100 * balanced_accuracy_score(y, p):.2f} "
+                   f"WF1 {wf1:.2f}")
         if wf1 > best:
             best, best_state = wf1, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     model.load_state_dict(best_state)
     p, _ = run(model, te_keys, inputs, labels, 2 * args.batch_size, tok.pad_token_id, dev, "test")
     y = [labels[k] for k in te_keys]
-    print(f"text-only (best valid wf1 {best:.2f}): test acc {100 * accuracy_score(y, p):.2f} "
-          f"wf1 {100 * f1_score(y, p, average='weighted'):.2f}")
+    print(f"text-only (best valid wf1 {best:.2f}): test WA {100 * accuracy_score(y, p):.2f} "
+          f"UA {100 * balanced_accuracy_score(y, p):.2f} "
+          f"WF1 {100 * f1_score(y, p, average='weighted'):.2f}")
     if args.save_model:
         model.save_pretrained(args.save_model); tok.save_pretrained(args.save_model)
 
