@@ -123,6 +123,22 @@ def test_modality_dropout_only_in_training():
     assert torch.isfinite(loss)
 
 
+def test_modality_subsets():
+    """Ablation: only the chosen branches are built and trained; the loss covers only their heads."""
+    for mods in (("t",), ("a", "v"), ("t", "a", "v")):
+        cfg = small_cfg(modalities=mods)
+        model = BiSSMCL(cfg)
+        opt = MultiOptimizer(model, lr=1e-3)
+        assert set(opt.opts) == set(mods) | {"fusion"}
+        d = collate([rand_dialogue(cfg, n) for n in (5, 9)])
+        logits = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
+        assert set(logits) == set(mods) | {"x"}
+        loss, parts = bissm_cl_loss(logits, d["labels"], d["mask"])
+        assert set(parts) == {"task"} | {f"{k}_{m}" for k in ("ce", "cl") for m in mods}
+        loss.backward()
+        assert all(v > 0 for v in opt.grad_norms().values())
+
+
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)

@@ -38,6 +38,7 @@ class BiSSMCLConfig:
     mcaf_residual: bool = True     # O_m = LN(MHA(H_m, H_F, H_F) + H_m); Eq. (14) has no residual
     attn_dropout: float | None = None  # dropout on MCAF attention weights (None -> dropout)
     modality_dropout: float = 0.0  # training: per dialogue, prob. of zeroing one random modality's input
+    modalities: tuple = MODALITIES  # branches that are built (modality ablation): any non-empty subset of t, a, v
     input_dropout: float = 0.0     # dropout on the (normalised) input features, before Eq. (1)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
     # Mamba2
@@ -62,14 +63,16 @@ class BiSSMCL(nn.Module):
         self.cfg = cfg
         d = cfg.d_model
         in_dims = {"t": cfg.d_text, "a": cfg.d_audio, "v": cfg.d_visual}
+        self.mods = tuple(m for m in MODALITIES if m in cfg.modalities)
+        assert self.mods, cfg.modalities
 
         # Eq. (1): dimensionality alignment
         self.in_norm = nn.ModuleDict({
-            m: nn.LayerNorm(in_dims[m]) if cfg.input_norm else nn.Identity() for m in MODALITIES
+            m: nn.LayerNorm(in_dims[m]) if cfg.input_norm else nn.Identity() for m in self.mods
         })
         self.proj = nn.ModuleDict({
             m: nn.Conv1d(in_dims[m], d, cfg.proj_kernel, padding=cfg.proj_kernel // 2)
-            for m in MODALITIES
+            for m in self.mods
         })
         # Eq. (2)-(4): positional + speaker embeddings (shared across modalities)
         self.pe = SinusoidalPE(d, cfg.max_len)
@@ -81,14 +84,14 @@ class BiSSMCL(nn.Module):
                 LRBM(d, cfg.d_ffn, cfg.dropout, cfg.mamba_kw(), cfg.dw_kernel, cfg.ssm_backend)
                 for _ in range(cfg.n_lrbm_layers)
             ])
-            for m in MODALITIES
+            for m in self.mods
         })
         # Sec 3.3.2: modality fusion
         attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
-        self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, MODALITIES, cfg.mcaf_residual)
+        self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, self.mods, cfg.mcaf_residual)
         # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
-                                  for m in MODALITIES + ("x",)})
+                                  for m in self.mods + ("x",)})
 
     # ------------------------------------------------------------------ #
     def forward(self, feats: dict, speakers: torch.Tensor, mask: torch.Tensor,
@@ -104,14 +107,14 @@ class BiSSMCL(nn.Module):
         B, L = mask.shape
         pos_spk = self.pe(L).unsqueeze(0) + self.spk(speakers.clamp(min=0))
 
-        keep = {m: 1.0 for m in MODALITIES}
-        if self.training and self.cfg.modality_dropout > 0:
+        keep = {m: 1.0 for m in self.mods}
+        if self.training and self.cfg.modality_dropout > 0 and len(self.mods) > 1:
             drop = torch.rand(B, device=mask.device) < self.cfg.modality_dropout
-            which = torch.randint(len(MODALITIES), (B,), device=mask.device)
-            keep = {m: (~(drop & (which == i))).float().view(B, 1, 1) for i, m in enumerate(MODALITIES)}
+            which = torch.randint(len(self.mods), (B,), device=mask.device)
+            keep = {m: (~(drop & (which == i))).float().view(B, 1, 1) for i, m in enumerate(self.mods)}
 
         H = {}
-        for m in MODALITIES:
+        for m in self.mods:
             x = F.dropout(self.in_norm[m](feats[m] * keep[m]), self.cfg.input_dropout, self.training)
             u = self.proj[m](x.transpose(1, 2)).transpose(1, 2)              # U_m
             u = (u + pos_spk) * mask.unsqueeze(-1)                       # Û_m, Eq. (5)
@@ -123,8 +126,8 @@ class BiSSMCL(nn.Module):
             H[m] = u                                                     # H_m
 
         O, H_F = self.mcaf(H, mask)
-        O["x"] = O["t"] + O["a"] + O["v"]                                # Eq. (15)
-        logits = {m: self.cls[m](O[m]) for m in MODALITIES + ("x",)}
+        O["x"] = sum(O[m] for m in self.mods)                            # Eq. (15)
+        logits = {m: self.cls[m](O[m]) for m in self.mods + ("x",)}
         if return_features:
             return logits, {"H": H, "H_F": H_F, "O": O}
         return logits
@@ -138,7 +141,7 @@ class BiSSMCL(nn.Module):
             if not p.requires_grad:
                 continue
             parts = name.split(".")
-            if parts[0] in ("in_norm", "proj", "lrbm", "cls") and parts[1] in MODALITIES:
+            if parts[0] in ("in_norm", "proj", "lrbm", "cls") and parts[1] in self.mods:
                 groups[parts[1]].append(p)
             else:  # mcaf.*, cls.x.*, spk.*
                 groups["fusion"].append(p)

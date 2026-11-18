@@ -16,7 +16,7 @@ class MultiOptimizer:
             groups = {"uni": groups["t"] + groups["a"] + groups["v"], "fusion": groups["fusion"]}
         elif mode == "shared":
             groups = {"all": [p for g in groups.values() for p in g]}
-        self.groups = groups
+        self.groups = {g: ps for g, ps in groups.items() if ps}   # modality ablation: no empty groups
         opt_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[optimizer]
         self.opts = {
             g: opt_cls(ps, lr=lrs.get(g, lr), weight_decay=weight_decay)

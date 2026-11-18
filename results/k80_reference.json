@@ -1,0 +1,116 @@
+{
+  "device_info": {
+    "host": "69d6dea5bee6",
+    "machine": "x86_64",
+    "python": "3.8.20",
+    "torch": "1.12.1+cu113",
+    "gpu": "Tesla K80",
+    "l4t": ""
+  },
+  "results": [
+    {
+      "model": "dimmer",
+      "device": "cuda",
+      "test_dialogues": 31,
+      "test_utterances": 1622,
+      "WA": 69.91368680641183,
+      "UA": 66.93059459270106,
+      "WF1": 69.73884273493447,
+      "per_class_f1": {
+        "hap": 44.72,
+        "sad": 84.78,
+        "neu": 71.94,
+        "ang": 63.64,
+        "exc": 71.74,
+        "fru": 68.39
+      },
+      "params_M": 5.306792,
+      "gflops_per_dialogue": 0.6159620785806452,
+      "gflops_test_set": 19.094824436,
+      "latency_ms_per_dialogue_mean": 10.593043095732648,
+      "latency_ms_per_dialogue_std": 0.7981257355532827,
+      "latency_ms_per_utterance": 0.20245643401215296,
+      "throughput_utt_per_s": 4939.334256672586,
+      "test_set_time_s": 0.3283843359677121,
+      "peak_gpu_memory_MB": 41.3037109375
+    },
+    {
+      "model": "m3net",
+      "device": "cuda",
+      "test_dialogues": 31,
+      "test_utterances": 1623,
+      "WA": 69.13123844731977,
+      "UA": 67.87266572441601,
+      "WF1": 69.34240595456681,
+      "per_class_f1": {
+        "hap": 55.48,
+        "sad": 79.91,
+        "neu": 68.49,
+        "ang": 63.09,
+        "exc": 78.82,
+        "fru": 63.99
+      },
+      "params_M": 6.55316,
+      "gflops_per_dialogue": 0.585297561516129,
+      "gflops_test_set": 18.144224407,
+      "latency_ms_per_dialogue_mean": 24.961350016265868,
+      "latency_ms_per_dialogue_std": 11.473336173329107,
+      "latency_ms_per_utterance": 0.4767725511424781,
+      "throughput_utt_per_s": 2097.4361833619096,
+      "test_set_time_s": 0.7738018505042419,
+      "peak_gpu_memory_MB": 367.15234375
+    },
+    {
+      "model": "corect",
+      "device": "cuda",
+      "test_dialogues": 31,
+      "test_utterances": 1623,
+      "WA": 67.96056685150955,
+      "UA": 68.33201089654108,
+      "WF1": 67.69298040758328,
+      "per_class_f1": {
+        "hap": 56.0,
+        "sad": 81.12,
+        "neu": 66.02,
+        "ang": 66.84,
+        "exc": 69.19,
+        "fru": 64.37
+      },
+      "params_M": 17.719987,
+      "gflops_per_dialogue": 1.6695433119677419,
+      "gflops_test_set": 51.755842671,
+      "latency_ms_per_dialogue_mean": 32.576146212616756,
+      "latency_ms_per_dialogue_std": 6.29806136947967,
+      "latency_ms_per_utterance": 0.6222184427548487,
+      "throughput_utt_per_s": 1607.1526192192853,
+      "test_set_time_s": 1.0098605325911194,
+      "peak_gpu_memory_MB": 143.86279296875
+    },
+    {
+      "model": "digemo",
+      "device": "cuda",
+      "test_dialogues": 31,
+      "test_utterances": 1623,
+      "WA": 71.1645101663586,
+      "UA": 70.72904011781519,
+      "WF1": 71.5754370511452,
+      "per_class_f1": {
+        "hap": 57.8,
+        "sad": 80.51,
+        "neu": 69.86,
+        "ang": 68.55,
+        "exc": 78.53,
+        "fru": 68.65
+      },
+      "params_M": 20.182811,
+      "gflops_per_dialogue": 6.600697224,
+      "gflops_test_set": 204.621613944,
+      "latency_ms_per_dialogue_mean": 13.21352414801837,
+      "latency_ms_per_dialogue_std": 2.044105508438014,
+      "latency_ms_per_utterance": 0.25238401022093004,
+      "throughput_utt_per_s": 3962.21614485255,
+      "test_set_time_s": 0.40961924858856946,
+      "peak_gpu_memory_MB": 141.08642578125
+    }
+  ]
+}

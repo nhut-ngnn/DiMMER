@@ -38,7 +38,10 @@ IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 
 
 def load_audio(path: str, sr: int = 16000) -> np.ndarray:
-    """wav/flac via soundfile; anything else (mp4, ...) via librosa/audioread (needs ffmpeg)."""
+    """wav/flac via soundfile; anything else (mp4, ...) via librosa/audioread (needs ffmpeg).
+    An empty path (utterance without audio) gives 100 ms of silence."""
+    if not path:
+        return np.zeros(sr // 10, dtype=np.float32)
     try:
         import soundfile as sf
 

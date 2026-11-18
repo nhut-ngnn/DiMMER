@@ -210,6 +210,51 @@ loss, parts = bissm_cl_loss(logits, labels, mask, tau=1.0)
 `BiSSMCLConfig()` không truyền gì thì vẫn là kích thước của bài (d_model 1024, d_state 512, input_dropout 0); các
 giá trị 256 / 64 / 0.3 là mặc định của `train.py`.
 
+## Inference và complexity trên Jetson Orin (DiMMER, M3NET, CORECT, DiGemo)
+
+DiMMER là mô hình của repo này (BiSSM-CL). Thư mục repo chứa sẵn mọi thứ để chạy inference trên tập test IEMOCAP
+(Session 5, 31 hội thoại) mà không cần các repo gốc của baseline:
+
+| Thư mục | Nội dung |
+|---|---|
+| `weights/dimmer/` | `dimmer_iemocap_seed260.pt` (+ `config.json`, `summary.json`), 100 epoch, chọn theo valid |
+| `weights/m3net/` | `m3net_iemocap_seed260.pth`: `state_dict` + args train (100 epoch, chọn theo valid) |
+| `weights/corect/` | `corect_iemocap_seed260.pt`: `state_dict` + args train |
+| `weights/digemo/` | `digemo_iemocap_seed260.pth`: `state_dict` + args train |
+| `data/iemocap_test/` | tập test theo định dạng đặc trưng của từng mô hình: `dimmer_iemocap_test.pkl`, `digemo_m3net_iemocap_test.pkl` (M3NET và DiGemo dùng chung), `corect_iemocap_test.pkl` |
+| `baselines/{m3net,corect,digemo}/` | code mô hình chép nguyên từ các repo gốc |
+| `scripts/infer_jetson.py` | đọc weight, inference, WA / UA / WF1, complexity |
+
+```bash
+# trên máy train: chép sang Jetson (khoảng 260 MB: weights/ + data/iemocap_test/ + code)
+rsync -a --exclude feats --exclude runs --exclude logs --exclude data/iemocap --exclude data/meld \
+    BiSMM-CL/ jetson:~/BiSMM-CL/
+# trên Jetson Orin
+pip install torch_geometric scikit-learn scipy        # + torch (wheel cho JetPack)
+sudo nvpmodel -m 0 && sudo jetson_clocks              # khoá xung nhịp để đo thời gian ổn định
+python scripts/infer_jetson.py --out results/jetson_orin.json            # cả 4 mô hình, cuda
+python scripts/infer_jetson.py --models dimmer,digemo --device cpu       # tuỳ chọn
+```
+
+Mỗi mô hình chạy trong một tiến trình riêng. Với mỗi mô hình, script in và lưu (JSON):
+
+- **WA / UA / WF1** và F1 từng lớp trên tập test;
+- **số tham số**;
+- **GFLOPs mỗi hội thoại**: FLOPs của matmul / conv đếm bằng `torch.profiler` (tắt cuDNN riêng cho bước này, để
+  FLOPs không phụ thuộc thiết bị; các phép scatter của torch_geometric không được đếm);
+- **độ trễ mỗi hội thoại** (batch = 1 hội thoại, dữ liệu đã nằm trên thiết bị, `--warmup 20` lượt không tính giờ,
+  rồi trung vị của `--repeats 10` lượt cho mỗi hội thoại; báo trung bình ± độ lệch qua 31 hội thoại), **ms mỗi
+  utterance**, **thông lượng** (utterance / s), **bộ nhớ GPU đỉnh**; kèm thông tin thiết bị (`nvpmodel`, L4T).
+
+Lưu ý:
+
+- **CORECT** cho dự đoán khác nhau tuỳ cách ghép hội thoại vào batch (WF1 67.69 với batch 10 như lúc train, 65.80 với
+  batch 1). Script tính accuracy của CORECT với batch 10 (tái lập đúng kết quả gốc), còn thời gian vẫn đo theo từng
+  hội thoại như các mô hình khác.
+- Tập test của DiMMER có 1622 utterance (manifest thiếu 1 utterance), các baseline có 1623.
+- Accuracy tái lập đúng kết quả lúc train của cả 4 mô hình (seed 260): DiMMER WF1 69.74, M3NET 69.34, CORECT 67.69,
+  DiGemo 71.58.
+
 ## Siêu tham số mặc định
 
 Mặc định của `scripts/train.py --dataset iemocap` (preset trong `bissm_cl/__init__.py::PRESETS` cộng cờ dòng lệnh).

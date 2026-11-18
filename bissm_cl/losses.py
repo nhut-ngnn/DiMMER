@@ -36,13 +36,15 @@ def bissm_cl_loss(
     """
     valid = mask.bool() & (labels >= 0)
     y = labels[valid]
-    z = {m: logits[m][valid] for m in ALL}
+    uni = tuple(m for m in UNI if m in logits)        # modalities of the model (modality ablation: a subset)
+    heads = uni + ("x",)
+    z = {m: logits[m][valid] for m in heads}
 
     ce = lambda z_: F.cross_entropy(z_, y, weight=class_weights, label_smoothing=label_smoothing)  # noqa: E731
     l_task = ce(z["x"])                                                     # Eq. (17)
-    l_ce = {m: ce(z[m]) for m in UNI}                                       # Eq. (19)
+    l_ce = {m: ce(z[m]) for m in uni}                                       # Eq. (19)
 
-    logp = {m: F.log_softmax(z[m] / tau, dim=-1) for m in ALL}              # Eq. (20)
+    logp = {m: F.log_softmax(z[m] / tau, dim=-1) for m in heads}            # Eq. (20)
 
     def kl(s: str, t: str):
         ls = logp[s]
@@ -55,7 +57,8 @@ def bissm_cl_loss(
             raise ValueError(kl_direction)
         return v * (tau ** 2 if tau_sq else 1.0)
 
-    l_cl = {m: sum(kl(m, k) for k in ALL if k != m) / 3.0 for m in UNI}      # Eq. (22-24)
+    # Eq. (22-24): mean over the other heads (= 1/3 sum with the three modalities)
+    l_cl = {m: sum(kl(m, k) for k in heads if k != m) / (len(heads) - 1) for m in uni}
 
     g1, g2, g3 = gammas
     total = g1 * l_task + g2 * sum(l_ce.values()) + g3 * sum(l_cl.values())

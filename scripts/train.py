@@ -22,7 +22,8 @@ import time
 import numpy as np
 import torch
 import torch.nn.functional as F
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, classification_report, f1_score
+from sklearn.metrics import (accuracy_score, balanced_accuracy_score, classification_report, confusion_matrix,
+                             f1_score)
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -42,7 +43,7 @@ def to_dev(batch, dev):
 @torch.no_grad()
 def evaluate(model, loader, dev, label_names, desc="eval"):
     model.eval()
-    ys, probs, nll = [], {h: [] for h in "xtav"}, 0.0
+    ys, probs, nll = [], {h: [] for h in ("x",) + model.mods}, 0.0
     for b in tqdm(loader, desc=desc, leave=False, dynamic_ncols=True):
         b = to_dev(b, dev)
         logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
@@ -59,9 +60,19 @@ def evaluate(model, loader, dev, label_names, desc="eval"):
            "loss": nll / len(y), "y": y, "probs": prob, "head_probs": {h: torch.cat(v).numpy() for h, v in probs.items() if h != "x"}}
     per = f1_score(y, p, average=None, labels=list(range(len(label_names))), zero_division=0)
     res["per_class_f1"] = {n: round(100 * float(v), 2) for n, v in zip(label_names, per)}
+    res["cm"] = confusion_matrix(y, p, labels=list(range(len(label_names)))).tolist()   # rows: true, cols: pred
     res["report"] = classification_report(y, p, labels=list(range(len(label_names))),
                                           target_names=label_names, digits=4, zero_division=0)
     return res
+
+
+def format_cm(cm, names, title):
+    """Confusion matrix as text: rows = true label, columns = predicted label, last column = recall (%)."""
+    w = max(5, max(len(n) for n in names) + 1)
+    lines = [f"{title} (rows true, cols pred)", " " * w + "".join(f"{n[:w - 1]:>{w}s}" for n in names) + "   rec"]
+    for n, row in zip(names, cm):
+        lines.append(f"{n:>{w}s}" + "".join(f"{v:{w}d}" for v in row) + f"{100 * row[names.index(n)] / max(1, sum(row)):6.1f}")
+    return "\n".join(lines)
 
 
 def main():
@@ -77,6 +88,8 @@ def main():
     ap.add_argument("--d_model", type=int, default=256, help="paper: 1024")
     ap.add_argument("--d_state", type=int, default=64, help="paper: 512")
     ap.add_argument("--n_layers", type=int, default=1, help="LRBM layers per modality")
+    ap.add_argument("--modalities", default="t,a,v",
+                    help="modalities whose branches are built (ablation), e.g. 't', 'a,v', 't,a,v'")
     ap.add_argument("--modality_dropout", type=float, default=0.0,
                     help="training: per dialogue, probability of zeroing the input of one random modality")
     ap.add_argument("--input_dropout", type=float, default=0.3, help="dropout on the input features")
@@ -122,6 +135,10 @@ def main():
             tr[k] = getattr(args, k)
     if args.gammas:
         tr["gammas"] = tuple(float(x) for x in args.gammas.split(","))
+    # Adam is ~invariant to a global loss scale, so only the ratios of the weights matter: the largest is set to 1
+    g_max = max(tr["gammas"])
+    assert g_max > 0, tr["gammas"]
+    tr["gammas"] = tuple(g / g_max for g in tr["gammas"])
 
     seed_all(args.seed)
     if args.no_cudnn:
@@ -140,6 +157,7 @@ def main():
                 d_visual=data["dims"]["visual"], d_model=args.d_model, d_ffn=args.d_model,
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout,
+                modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 input_dropout=args.input_dropout,
                 n_classes=len(data["label_names"]))
     n_spk = 1 + int(max(max(d["speakers"]) for d in data["dialogues"].values()))
@@ -173,6 +191,9 @@ def main():
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M | "
           f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)}"
           + (f" (LOSO, test = session {args.loso_session})" if loso else "") + f" | device {dev}")
+    print(f"modalities: {'+'.join(model.mods)}")
+    print(f"loss weights (normalised, max 1): gammas {tuple(round(g, 4) for g in tr['gammas'])} | tau {tr['tau']} | "
+          f"lr {tr['lr']} | batch {tr['batch_size']}")
 
     best, log, cand = {"epoch": None}, [], {}   # cand: epoch -> (wf1, loss, state, valid, test)
     tol = args.wf1_tol if args.select == "wf1_loss" else 0.0
@@ -202,13 +223,16 @@ def main():
         te = evaluate(model, test_dl, dev, data["label_names"], "test")
         sel = va or te
         rec = {"epoch": ep, "loss": tot / len(train_dl), "grad_norm": gn, "time": time.time() - t0,
-               "valid": {k: va[k] for k in ("wa", "ua", "wf1", "loss")} if va else None,
-               "test": {k: te[k] for k in ("wa", "ua", "wf1", "loss", "per_class_f1")}}
+               "valid": {k: va[k] for k in ("wa", "ua", "wf1", "loss", "cm")} if va else None,
+               "test": {k: te[k] for k in ("wa", "ua", "wf1", "loss", "per_class_f1", "cm")}}
         log.append(rec)
         tqdm.write(f"ep {ep:3d} | loss {rec['loss']:.4f} | "
                    + (f"valid WA {va['wa']:.2f} UA {va['ua']:.2f} WF1 {va['wf1']:.2f} loss {va['loss']:.4f} | "
                       if va else "")
                    + f"test WA {te['wa']:.2f} UA {te['ua']:.2f} WF1 {te['wf1']:.2f} | {rec['time']:.1f}s")
+        for name, r in (("valid", va), ("test", te)):
+            if r:
+                tqdm.write(format_cm(r["cm"], data["label_names"], f"  ep {ep} {name}"))
         # keep every epoch that can still be selected (WF1 within tol of the best WF1 so far)
         cand[ep] = (sel["wf1"], sel["loss"], {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
                     va, te)
@@ -223,7 +247,7 @@ def main():
             best = {"wf1": wf1, "loss": vloss, "epoch": pick, "test": te}
             torch.save({"model": state, "cfg": cfg.to_dict()}, f"{run}/best.pt")
             heads = {f"{s}_probs_{h}": r["head_probs"][h] for s, r in (("test", te), ("valid", va)) if r
-                     for h in "tav"}
+                     for h in model.mods}
             np.savez(f"{run}/best_probs.npz", label_names=np.array(data["label_names"]),
                      test_y=te["y"], test_probs=te["probs"],
                      **({"valid_y": va["y"], "valid_probs": va["probs"]} if va else {}), **heads)
@@ -231,13 +255,14 @@ def main():
         json.dump(log, open(f"{run}/log.json", "w"), indent=2)
     json.dump({"best_epoch": best["epoch"], "select": args.select, "select_wf1": best["wf1"],
                "select_loss": best["loss"],
-               "test": {k: best["test"][k] for k in ("wa", "ua", "wf1", "per_class_f1")}},
+               "test": {k: best["test"][k] for k in ("wa", "ua", "wf1", "per_class_f1", "cm")}},
               open(f"{run}/summary.json", "w"), indent=2)
     rule = (f"lowest loss among WF1 within {tol} of the best" if args.select == "wf1_loss" else "highest WF1")
     print(f"\nbest epoch {best['epoch']} (selected on {'valid' if valid_ids else 'test'}: {rule}; "
           f"WF1 {best['wf1']:.2f}, loss {best['loss']:.4f})")
     print(f"test WA {best['test']['wa']:.2f} | UA {best['test']['ua']:.2f} | WF1 {best['test']['wf1']:.2f}")
     print(best["test"]["report"])
+    print(format_cm(best["test"]["cm"], data["label_names"], f"test, epoch {best['epoch']}"))
 
 
 if __name__ == "__main__":

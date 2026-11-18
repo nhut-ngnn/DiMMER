@@ -124,6 +124,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0, help="model init / data order")
     ap.add_argument("--split_seed", type=int, default=0, help="draw of the valid dialogues (as train.py)")
     ap.add_argument("--save_model", default=None, help="optional dir to save the fine-tuned model")
+    ap.add_argument("--export_only", action="store_true",
+                    help="--model is a dir written by --save_model: skip training, evaluate test, export features")
     args = ap.parse_args()
 
     from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
@@ -184,7 +186,7 @@ def main():
     scaler = torch.cuda.amp.GradScaler(enabled=dev.type == "cuda")
 
     best, best_state = -1.0, None
-    for ep in range(1, args.epochs + 1):
+    for ep in range(1, (0 if args.export_only else args.epochs) + 1):
         model.train()
         pbar = tqdm(list(batches(tr_keys, inputs, labels, args.batch_size, True, tok.pad_token_id)),
                     desc=f"finetune ep {ep}", leave=False)
@@ -204,13 +206,14 @@ def main():
                    f"WF1 {wf1:.2f}")
         if wf1 > best:
             best, best_state = wf1, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    model.load_state_dict(best_state)
+    if best_state is not None:
+        model.load_state_dict(best_state)
     p, _ = run(model, te_keys, inputs, labels, 2 * args.batch_size, tok.pad_token_id, dev, "test")
     y = [labels[k] for k in te_keys]
     print(f"text-only (best valid wf1 {best:.2f}): test WA {100 * accuracy_score(y, p):.2f} "
           f"UA {100 * balanced_accuracy_score(y, p):.2f} "
           f"WF1 {100 * f1_score(y, p, average='weighted'):.2f}")
-    if args.save_model:
+    if args.save_model and not args.export_only:
         model.save_pretrained(args.save_model); tok.save_pretrained(args.save_model)
 
     # replace the text features of the base pickle
