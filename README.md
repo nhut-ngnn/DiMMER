@@ -246,7 +246,23 @@ Mỗi mô hình chạy trong một tiến trình riêng. Với mỗi mô hình, 
   FLOPs không phụ thuộc thiết bị; các phép scatter của torch_geometric không được đếm);
 - **độ trễ mỗi hội thoại** (batch = 1 hội thoại, dữ liệu đã nằm trên thiết bị, `--warmup 20` lượt không tính giờ,
   rồi trung vị của `--repeats 10` lượt cho mỗi hội thoại; báo trung bình ± độ lệch qua 31 hội thoại), **ms mỗi
-  utterance**, **thông lượng** (utterance / s), **bộ nhớ GPU đỉnh**; kèm thông tin thiết bị (`nvpmodel`, L4T).
+  utterance**, **thông lượng** (utterance / s), **bộ nhớ GPU đỉnh**; kèm thông tin thiết bị (`nvpmodel`, L4T);
+- **năng lượng (J)**: đo công suất lúc nghỉ trong `--idle_s 3` giây, rồi chạy lặp cả tập test trong ít nhất
+  `--energy_min_s 10` giây trong khi một luồng nền lấy mẫu công suất (khoảng 10 ms một lần) từ cảm biến INA3221 của
+  Jetson (`--power_rail VDD_IN` = công suất vào cả module; có thể chọn `VDD_CPU_GPU_CV`, `VDD_SOC`); báo J cho một lượt
+  cả tập test, mJ mỗi hội thoại / mỗi utterance, công suất trung bình (W) và phần **động** (đã trừ công suất nghỉ).
+  Trên GPU desktop dùng bộ đếm năng lượng NVML nếu có `pynvml`; không có cảm biến thì bỏ qua. `--energy_min_s 0` để tắt;
+- **độ trễ theo độ dài hội thoại** (`--lengths 10,20,50,100,150,200`): với mỗi L, một hội thoại L utterance được dựng
+  bằng cách nối lần lượt các hội thoại test (theo đặc trưng của từng mô hình) rồi cắt; báo trung vị / min của
+  `--repeats` lượt (batch = 1, warm-up riêng cho từng L), GFLOPs và bộ nhớ đỉnh. `--only_lengths` để chỉ đo phần này.
+
+```bash
+# mỗi thiết bị một file, rồi vẽ mỗi thiết bị một panel
+python scripts/infer_jetson.py --lengths 10,20,50,100,150,200 --out results/jetson_orin.json   # trên Orin
+python scripts/infer_jetson.py --lengths 10,20,50,100,150,200 --out results/jetson_thor.json   # trên Thor
+python scripts/plot_latency_scaling.py results/jetson_orin.json:"Jetson AGX Orin" \
+    results/jetson_thor.json:"Jetson AGX Thor" --out figures/latency_scaling
+```
 
 Lưu ý:
 
