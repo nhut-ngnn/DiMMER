@@ -39,6 +39,15 @@ LABELS = ["hap", "sad", "neu", "ang", "exc", "fru"]
 MODELS = ("dimmer", "m3net", "corect", "digemo")
 
 
+def load_ckpt(torch, path):
+    """torch >= 2.6 loads with weights_only=True by default, which rejects the argparse.Namespace stored in the
+    baseline checkpoints; these files are our own, so load them fully (torch 1.x has no weights_only argument)."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False)
+    except TypeError:
+        return torch.load(path, map_location="cpu")
+
+
 # --------------------------------------------------------------------------- #
 # Model builders: each returns (model, batches, forward, acc_batches) where batches is a list of per-dialogue inputs
 # already on the device (used for timing and FLOPs), forward(model, batch) -> (predicted, gold labels) of the batch's
@@ -49,7 +58,7 @@ def build_dimmer(torch, dev):
     from bissm_cl import BiSSMCL, BiSSMCLConfig
     from bissm_cl.data import DialogueDataset, collate
 
-    ck = torch.load(os.path.join(WEIGHTS, "dimmer", "dimmer_iemocap_seed260.pt"), map_location="cpu")
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "dimmer", "dimmer_iemocap_seed260.pt"))
     model = BiSSMCL(BiSSMCLConfig(**ck["cfg"]))
     model.load_state_dict(ck["model"])
     data = pickle.load(open(os.path.join(DATA, "dimmer_iemocap_test.pkl"), "rb"))
@@ -78,7 +87,7 @@ def build_m3net(torch, dev):
     sys.path.insert(0, os.path.join(ROOT, "baselines", "m3net"))
     from model import Model
 
-    ck = torch.load(os.path.join(WEIGHTS, "m3net", "m3net_iemocap_seed260.pth"), map_location="cpu")
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "m3net", "m3net_iemocap_seed260.pth"))
     a = argparse.Namespace(**ck["args"])
     a.no_cuda = dev.type != "cuda"
     # same sizes as M3NET/train.py for IEMOCAP, --multi_modal --mm_fusion_mthd concat_DHT
@@ -108,7 +117,7 @@ def build_digemo(torch, dev):
     sys.path.insert(0, os.path.join(ROOT, "baselines", "digemo"))
     from model import DiGemo
 
-    ck = torch.load(os.path.join(WEIGHTS, "digemo", "digemo_iemocap_seed260.pth"), map_location="cpu")
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "digemo", "digemo_iemocap_seed260.pth"))
     args = ck["args"]
     args.no_cuda = dev.type != "cuda"
     model = DiGemo(args, [1024, 342, 1582], 6)   # embedding dims [text, visual, audio] of DiGemo's IEMOCAP features
@@ -131,7 +140,7 @@ def build_corect(torch, dev):
     sys.path.insert(0, os.path.join(ROOT, "baselines", "corect"))
     import corect
 
-    ck = torch.load(os.path.join(WEIGHTS, "corect", "corect_iemocap_seed260.pt"), map_location="cpu")
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "corect", "corect_iemocap_seed260.pt"))
     args = ck["args"]
     args.device = str(dev)
     model = corect.CORECT(args)

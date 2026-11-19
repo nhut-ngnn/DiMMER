@@ -229,8 +229,10 @@ DiMMER là mô hình của repo này (BiSSM-CL). Thư mục repo chứa sẵn m�
 # trên máy train: chép sang Jetson (khoảng 260 MB: weights/ + data/iemocap_test/ + code)
 rsync -a --exclude feats --exclude runs --exclude logs --exclude data/iemocap --exclude data/meld \
     BiSMM-CL/ jetson:~/BiSMM-CL/
-# trên Jetson Orin
-pip install torch_geometric scikit-learn scipy        # + torch (wheel cho JetPack)
+# trên Jetson Orin: venv ~/venvs/bissm + torch bản Jetson theo JetPack + torch_geometric, scikit-learn, scipy,
+# numpy<2, rồi chạy thử nhanh. JetPack khác mặc định: TORCH_INDEX=... TORCH_VERSION=... hoặc TORCH_WHEEL=...
+bash scripts/setup_jetson.sh
+source ~/venvs/bissm/bin/activate
 sudo nvpmodel -m 0 && sudo jetson_clocks              # khoá xung nhịp để đo thời gian ổn định
 python scripts/infer_jetson.py --out results/jetson_orin.json            # cả 4 mô hình, cuda
 python scripts/infer_jetson.py --models dimmer,digemo --device cpu       # tuỳ chọn
