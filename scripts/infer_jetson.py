@@ -58,7 +58,7 @@ def build_dimmer(torch, dev):
     from bissm_cl import BiSSMCL, BiSSMCLConfig
     from bissm_cl.data import DialogueDataset, collate
 
-    ck = load_ckpt(torch, os.path.join(WEIGHTS, "dimmer", "dimmer_iemocap_seed260.pt"))
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "dimmer", "dimmer_iemocap_seed260.pth"))
     model = BiSSMCL(BiSSMCLConfig(**ck["cfg"]))
     model.load_state_dict(ck["model"])
     data = pickle.load(open(os.path.join(DATA, "dimmer_iemocap_test.pkl"), "rb"))
@@ -140,7 +140,7 @@ def build_corect(torch, dev):
     sys.path.insert(0, os.path.join(ROOT, "baselines", "corect"))
     import corect
 
-    ck = load_ckpt(torch, os.path.join(WEIGHTS, "corect", "corect_iemocap_seed260.pt"))
+    ck = load_ckpt(torch, os.path.join(WEIGHTS, "corect", "corect_iemocap_seed260.pth"))
     args = ck["args"]
     args.device = str(dev)
     model = corect.CORECT(args)

@@ -217,9 +217,9 @@ DiMMER là mô hình của repo này (BiSSM-CL). Thư mục repo chứa sẵn m�
 
 | Thư mục | Nội dung |
 |---|---|
-| `weights/dimmer/` | `dimmer_iemocap_seed260.pt` (+ `config.json`, `summary.json`), 100 epoch, chọn theo valid |
+| `weights/dimmer/` | `dimmer_iemocap_seed260.pth` (+ `config.json`, `summary.json`), 100 epoch, chọn theo valid |
 | `weights/m3net/` | `m3net_iemocap_seed260.pth`: `state_dict` + args train (100 epoch, chọn theo valid) |
-| `weights/corect/` | `corect_iemocap_seed260.pt`: `state_dict` + args train |
+| `weights/corect/` | `corect_iemocap_seed260.pth`: `state_dict` + args train |
 | `weights/digemo/` | `digemo_iemocap_seed260.pth`: `state_dict` + args train |
 | `data/iemocap_test/` | tập test theo định dạng đặc trưng của từng mô hình: `dimmer_iemocap_test.pkl`, `digemo_m3net_iemocap_test.pkl` (M3NET và DiGemo dùng chung), `corect_iemocap_test.pkl` |
 | `baselines/{m3net,corect,digemo}/` | code mô hình chép nguyên từ các repo gốc |
