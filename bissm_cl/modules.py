@@ -60,17 +60,21 @@ class BiSSM(nn.Module):
     S_m   = Dropout( Linear(H_fwd + H_bwd) + x )
     """
 
-    def __init__(self, d_model: int, dropout: float, mamba_kw: dict, backend: str = "auto"):
+    def __init__(self, d_model: int, dropout: float, mamba_kw: dict, backend: str = "auto",
+                 bidirectional: bool = True):
         super().__init__()
         self.in_linear = nn.Linear(d_model, d_model)
         self.ssm_fwd = build_mamba2(d_model, backend=backend, **mamba_kw)
-        self.ssm_bwd = build_mamba2(d_model, backend=backend, **mamba_kw)
+        # ablation: bidirectional=False keeps the forward (causal) scan only
+        self.ssm_bwd = build_mamba2(d_model, backend=backend, **mamba_kw) if bidirectional else None
         self.out_linear = nn.Linear(d_model, d_model)
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
         h = self.in_linear(x)
         h_fwd = self.ssm_fwd(h)
+        if self.ssm_bwd is None:
+            return self.dropout(self.out_linear(h_fwd) + x)
         h_bwd = flip_padded(self.ssm_bwd(flip_padded(h, lengths)), lengths)
         return self.dropout(self.out_linear(h_fwd + h_bwd) + x)
 
@@ -106,16 +110,18 @@ class LRBM(nn.Module):
     """
 
     def __init__(self, d_model: int, d_ffn: int, dropout: float, mamba_kw: dict,
-                 dw_kernel: int = 5, backend: str = "auto"):
+                 dw_kernel: int = 5, backend: str = "auto", use_ssm: bool = True, use_ffn: bool = True,
+                 bidirectional: bool = True):
         super().__init__()
-        self.norm1 = nn.LayerNorm(d_model)
-        self.bissm = BiSSM(d_model, dropout, mamba_kw, backend)
-        self.norm2 = nn.LayerNorm(d_model)
-        self.ffn = ConvFFN(d_model, d_ffn, dw_kernel, dropout)
+        # ablations: use_ssm=False / use_ffn=False drop the sub-block (its residual branch becomes the identity)
+        self.norm1 = nn.LayerNorm(d_model) if use_ssm else None
+        self.bissm = BiSSM(d_model, dropout, mamba_kw, backend, bidirectional) if use_ssm else None
+        self.norm2 = nn.LayerNorm(d_model) if use_ffn else None
+        self.ffn = ConvFFN(d_model, d_ffn, dw_kernel, dropout) if use_ffn else None
 
     def forward(self, u_hat: torch.Tensor, lengths: torch.Tensor, mask: torch.Tensor):
-        s_prime = self.bissm(self.norm1(u_hat), lengths) + u_hat
-        h = self.ffn(self.norm2(s_prime), mask) + s_prime
+        s_prime = self.bissm(self.norm1(u_hat), lengths) + u_hat if self.bissm is not None else u_hat
+        h = self.ffn(self.norm2(s_prime), mask) + s_prime if self.ffn is not None else s_prime
         return h * mask.unsqueeze(-1)
 
 

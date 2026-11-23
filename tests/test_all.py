@@ -139,6 +139,19 @@ def test_modality_subsets():
         assert all(v > 0 for v in opt.grad_norms().values())
 
 
+def test_module_ablations():
+    """Each module ablation builds, trains, and leaves no unused parameter."""
+    for kw in ({"use_ssm": False}, {"bidirectional": False}, {"use_ffn": False}, {"n_lrbm_layers": 0},
+               {"use_mcaf": False}, {"use_pe": False}, {"use_speaker": False}):
+        cfg = small_cfg(**kw)
+        model = BiSSMCL(cfg)
+        d = collate([rand_dialogue(cfg, n) for n in (5, 9)])
+        logits = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
+        loss, _ = bissm_cl_loss(logits, d["labels"], d["mask"])
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters()), kw
+
+
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)

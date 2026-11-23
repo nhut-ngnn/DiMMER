@@ -88,6 +88,12 @@ def main():
     ap.add_argument("--d_model", type=int, default=256, help="paper: 1024")
     ap.add_argument("--d_state", type=int, default=64, help="paper: 512")
     ap.add_argument("--n_layers", type=int, default=1, help="LRBM layers per modality")
+    ap.add_argument("--no_ssm", action="store_true", help="ablation: drop the Bi-SSM sub-block of the LRBM")
+    ap.add_argument("--unidirectional", action="store_true", help="ablation: forward (causal) SSM scan only")
+    ap.add_argument("--no_ffn", action="store_true", help="ablation: drop the ConvFFN sub-block of the LRBM")
+    ap.add_argument("--no_mcaf", action="store_true", help="ablation: no MCAF fusion (O_m = H_m, O_x = sum H_m)")
+    ap.add_argument("--no_pe", action="store_true", help="ablation: no positional encoding")
+    ap.add_argument("--no_speaker", action="store_true", help="ablation: no speaker embedding")
     ap.add_argument("--modalities", default="t,a,v",
                     help="modalities whose branches are built (ablation), e.g. 't', 'a,v', 't,a,v'")
     ap.add_argument("--modality_dropout", type=float, default=0.0,
@@ -158,6 +164,8 @@ def main():
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
+                use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
+                use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,
                 input_dropout=args.input_dropout,
                 n_classes=len(data["label_names"]))
     n_spk = 1 + int(max(max(d["speakers"]) for d in data["dialogues"].values()))

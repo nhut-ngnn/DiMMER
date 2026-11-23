@@ -40,6 +40,13 @@ class BiSSMCLConfig:
     modality_dropout: float = 0.0  # training: per dialogue, prob. of zeroing one random modality's input
     modalities: tuple = MODALITIES  # branches that are built (modality ablation): any non-empty subset of t, a, v
     input_dropout: float = 0.0     # dropout on the (normalised) input features, before Eq. (1)
+    # module ablations (all True = the full model)
+    use_ssm: bool = True           # Bi-SSM sub-block of the LRBM (Eq. 10)
+    bidirectional: bool = True     # backward scan of the Bi-SSM (False: forward / causal scan only)
+    use_ffn: bool = True           # ConvFFN sub-block of the LRBM (Eq. 11-12)
+    use_mcaf: bool = True          # MCAF fusion (Eq. 13-14); False: O_m = H_m, O_x = sum of H_m
+    use_pe: bool = True            # positional encoding (Eq. 2)
+    use_speaker: bool = True       # speaker embedding (Eq. 3-4)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
     # Mamba2
     d_state: int = 512             # Table 2
@@ -76,19 +83,21 @@ class BiSSMCL(nn.Module):
         })
         # Eq. (2)-(4): positional + speaker embeddings (shared across modalities)
         self.pe = SinusoidalPE(d, cfg.max_len)
-        self.spk = nn.Embedding(cfg.n_speakers, d)   # V_s · onehot(S_j)
-        nn.init.normal_(self.spk.weight, std=cfg.spk_init_std)
+        if cfg.use_speaker:
+            self.spk = nn.Embedding(cfg.n_speakers, d)   # V_s · onehot(S_j)
+            nn.init.normal_(self.spk.weight, std=cfg.spk_init_std)
         # Sec 3.3.1: modality enhancement
         self.lrbm = nn.ModuleDict({
             m: nn.ModuleList([
-                LRBM(d, cfg.d_ffn, cfg.dropout, cfg.mamba_kw(), cfg.dw_kernel, cfg.ssm_backend)
+                LRBM(d, cfg.d_ffn, cfg.dropout, cfg.mamba_kw(), cfg.dw_kernel, cfg.ssm_backend,
+                     cfg.use_ssm, cfg.use_ffn, cfg.bidirectional)
                 for _ in range(cfg.n_lrbm_layers)
             ])
             for m in self.mods
         })
         # Sec 3.3.2: modality fusion
         attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
-        self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, self.mods, cfg.mcaf_residual)
+        self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, self.mods, cfg.mcaf_residual) if cfg.use_mcaf else None
         # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
                                   for m in self.mods + ("x",)})
@@ -105,7 +114,11 @@ class BiSSMCL(nn.Module):
         mask = mask.bool()
         lengths = mask.sum(1)
         B, L = mask.shape
-        pos_spk = self.pe(L).unsqueeze(0) + self.spk(speakers.clamp(min=0))
+        pos_spk = torch.zeros(1, L, self.cfg.d_model, device=mask.device)
+        if self.cfg.use_pe:
+            pos_spk = pos_spk + self.pe(L).unsqueeze(0)
+        if self.cfg.use_speaker:
+            pos_spk = pos_spk + self.spk(speakers.clamp(min=0))
 
         keep = {m: 1.0 for m in self.mods}
         if self.training and self.cfg.modality_dropout > 0 and len(self.mods) > 1:
@@ -125,7 +138,10 @@ class BiSSMCL(nn.Module):
                     u = layer(u, lengths, mask)
             H[m] = u                                                     # H_m
 
-        O, H_F = self.mcaf(H, mask)
+        if self.cfg.use_mcaf:
+            O, H_F = self.mcaf(H, mask)
+        else:
+            O, H_F = dict(H), None
         O["x"] = sum(O[m] for m in self.mods)                            # Eq. (15)
         logits = {m: self.cls[m](O[m]) for m in self.mods + ("x",)}
         if return_features:
