@@ -1,4 +1,4 @@
-"""Building blocks of BiSSM-CL (Li et al., Information Fusion 135 (2026) 104455).
+"""Building blocks of DiMMER, based on BiSSM-CL (Li et al., Information Fusion 135 (2026) 104455).
 
 Equation numbers in comments refer to the paper.
 """

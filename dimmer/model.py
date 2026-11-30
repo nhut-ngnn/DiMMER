@@ -1,4 +1,4 @@
-"""BiSSM-CL model (operates on utterance-level features of a dialogue)."""
+"""DiMMER model (operates on utterance-level features of a dialogue)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
@@ -14,7 +14,7 @@ MODALITIES = ("t", "a", "v")
 
 
 @dataclass
-class BiSSMCLConfig:
+class DiMMERConfig:
     # input feature sizes (BERT-base / Wav2Vec2-base / CLIP ViT-B/32 by default)
     d_text: int = 768
     d_audio: int = 768
@@ -64,8 +64,8 @@ class BiSSMCLConfig:
         return asdict(self)
 
 
-class BiSSMCL(nn.Module):
-    def __init__(self, cfg: BiSSMCLConfig):
+class DiMMER(nn.Module):
+    def __init__(self, cfg: DiMMERConfig):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model

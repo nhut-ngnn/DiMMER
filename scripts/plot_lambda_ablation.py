@@ -23,7 +23,7 @@ LAMBDAS = [0, 0.25, 0.5, 0.75, 1]
 VARY_L2 = [(68.64, 68.25), (71.39, 71.40), (70.39, 70.34), (70.39, 70.31), (70.10, 70.03)]
 # test (WA, WF1) for lambda3 in LAMBDAS at lambda2 = 0.25
 VARY_L3 = [(69.69, 69.63), (69.56, 69.49), (71.39, 71.40), (70.53, 70.35), (70.41, 70.27)]
-SERIES = (("WA", "#2a78d6", "o"), ("WF1", "#eb6834", "s"))   # blue circles, orange squares
+SERIES = ((r"WA$\uparrow$", "#2a78d6", "o"), (r"WF1$\uparrow$", "#eb6834", "s"))   # blue circles, orange squares; ↑ = higher is better
 
 
 def plot(values, xlabel, chosen, out):
@@ -67,8 +67,8 @@ def main():
     ap.add_argument("--out_dir", default="figures")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
-    plot(VARY_L2, r"$\lambda_2$ (unimodal CE loss weight)", 0.25, os.path.join(args.out_dir, "IEMOCAP_ablation_lambda2"))
-    plot(VARY_L3, r"$\lambda_3$ (collaborative KL loss weight)", 0.5, os.path.join(args.out_dir, "IEMOCAP_ablation_lambda3"))
+    plot(VARY_L2, r"$\lambda_1$ (unimodal CE loss weight)", 0.25, os.path.join(args.out_dir, "IEMOCAP_ablation_lambda2"))
+    plot(VARY_L3, r"$\lambda_2$ (collaborative KL loss weight)", 0.5, os.path.join(args.out_dir, "IEMOCAP_ablation_lambda3"))
 
 
 if __name__ == "__main__":

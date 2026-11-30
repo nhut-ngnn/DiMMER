@@ -258,7 +258,7 @@ def main():
                 records.append(rec)
                 stats[f"label_{rec['label']}"] += 1
 
-    # carve "valid" out of the train dialogues (same draw as bissm_cl.data.split_ids)
+    # carve "valid" out of the train dialogues (same draw as dimmer.data.split_ids)
     train_dlg = list(dict.fromkeys(r["dialogue_id"] for r in records if r["split"] == "train"))
     random.Random(args.seed).shuffle(train_dlg)
     valid_dlg = set(train_dlg[: int(round(len(train_dlg) * args.valid_ratio))])

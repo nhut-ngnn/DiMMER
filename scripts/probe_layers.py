@@ -27,7 +27,7 @@ from sklearn.metrics import f1_score
 from sklearn.preprocessing import StandardScaler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bissm_cl.data import load_features, session_of  # noqa: E402
+from dimmer.data import load_features, session_of  # noqa: E402
 
 
 def fit_scores(X, y, tr, *tes):

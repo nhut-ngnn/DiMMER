@@ -7,7 +7,7 @@ Input: a JSONL manifest, one utterance per line:
    "video": "/data/iemocap/clips/Ses01F_impro01_F000.mp4"      # or
    "frames_dir": "/data/iemocap/faces/Ses01F_impro01_F000/"}    # pre-cropped faces (recommended)
 
-Output: a pickle in the format documented in bissm_cl/data.py.
+Output: a pickle in the format documented in dimmer/data.py.
 
 Example:
   python scripts/extract_features.py --manifest iemocap.jsonl --out feats/iemocap_bert_w2v_clip.pkl \
@@ -32,7 +32,7 @@ import torch
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bissm_cl.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder  # noqa: E402
+from dimmer.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder  # noqa: E402
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 

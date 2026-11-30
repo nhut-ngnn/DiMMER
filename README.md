@@ -9,7 +9,7 @@ and extends it with:
 2. **Stable input embedding**: LayerNorm before the projection and a small speaker-embedding initialisation, which
    prevent the single-class collapse of the original design.
 3. **Residual cross-modal fusion**: `O_m = LN(MHA(H_m, H_F, H_F) + H_m)`.
-4. **Mutual collaborative learning**: KL terms without detached teacher, loss weights (1, 0.25, 0.5).
+4. **Mutual collaborative learning**: KL terms without detached teacher, loss weights λ1 = 0.25 (unimodal CE) and λ2 = 0.5 (KL).
 5. **Compact configuration**: 5.3 M parameters (d = 256) instead of 79 M.
 
 ## Architecture
@@ -22,16 +22,16 @@ S'_m = Bi-SSM(LN Û_m) + Û_m      Bi-SSM = Mamba2 forward + flipped Mamba2 back
 H_m  = ConvFFN(LN S'_m) + S'_m   ConvFFN = Linear-GELU-DwConv5-Linear                (Eq. 11-12)
 H_F  = Linear([H_t ; H_a ; H_v])                                  (Eq. 13)
 O_m  = LN(MHA_m(H_m, H_F, H_F) + H_m),  O_x = O_t + O_a + O_v     (Eq. 14-15)
-L    = γ1·CE(Ŷ_x) + γ2·Σ_m CE(Ŷ_m) + γ3·Σ_m (1/3) Σ_{k≠m} KL(P_m^τ ‖ P_k^τ),  γ = (1, 0.25, 0.5)   (Eq. 17-25)
+L    = CE(Ŷ_x) + λ1·Σ_m CE(Ŷ_m) + λ2·Σ_m (1/3) Σ_{k≠m} KL(P_m^τ ‖ P_k^τ),  λ1 = 0.25, λ2 = 0.5   (Eq. 17-25)
 ```
 
 | Component | Code |
 |---|---|
-| Projection, PE, speaker embedding | `bissm_cl/model.py` |
-| LRBM (Bi-SSM + ConvFFN), MCAF, classifiers | `bissm_cl/modules.py` |
-| Mamba2 (pure-PyTorch SSD; `mamba_ssm` kernels if installed) | `bissm_cl/mamba2.py` |
-| Collaborative-learning loss | `bissm_cl/losses.py` |
-| Branch-wise Adam optimizers | `bissm_cl/optim.py` |
+| Projection, PE, speaker embedding | `dimmer/model.py` |
+| LRBM (Bi-SSM + ConvFFN), MCAF, classifiers | `dimmer/modules.py` |
+| Mamba2 (pure-PyTorch SSD; `mamba_ssm` kernels if installed) | `dimmer/mamba2.py` |
+| Collaborative-learning loss | `dimmer/losses.py` |
+| Branch-wise Adam optimizers | `dimmer/optim.py` |
 
 The diagram is in `figures/dimmer_workflow.drawio` (draw.io / diagrams.net).
 
@@ -102,7 +102,7 @@ Each run saves `config.json`, `log.json` (per-epoch metrics and confusion matric
 `summary.json` under `runs/`.
 
 **Ablations**: `--modalities t,a`, `--no_ssm`, `--unidirectional`, `--n_layers 0`, `--no_mcaf`, `--no_pe`,
-`--no_speaker`, `--gammas g1,g2,g3`, `--detach_teacher`.
+`--no_speaker`, `--lambdas λ1,λ2`, `--detach_teacher`.
 
 **Jetson inference and complexity** (DiMMER, M3NET, CORECT, DiGemo on the IEMOCAP test set; checkpoints in
 `weights/`, test features in `data/iemocap_test/`):

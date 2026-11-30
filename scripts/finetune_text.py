@@ -32,7 +32,7 @@ from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bissm_cl.data import loso_ids, split_ids  # noqa: E402
+from dimmer.data import loso_ids, split_ids  # noqa: E402
 
 
 class LoRALinear(torch.nn.Module):

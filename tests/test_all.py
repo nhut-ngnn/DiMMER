@@ -8,10 +8,10 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bissm_cl import BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
-from bissm_cl.data import collate, loso_ids  # noqa: E402
-from bissm_cl.mamba2 import Mamba2Torch, ssd_chunked, ssd_sequential_reference  # noqa: E402
-from bissm_cl.modules import flip_padded  # noqa: E402
+from dimmer import DiMMER, DiMMERConfig, MultiOptimizer, dimmer_loss  # noqa: E402
+from dimmer.data import collate, loso_ids  # noqa: E402
+from dimmer.mamba2 import Mamba2Torch, ssd_chunked, ssd_sequential_reference  # noqa: E402
+from dimmer.modules import flip_padded  # noqa: E402
 
 torch.manual_seed(0)
 
@@ -21,7 +21,7 @@ def small_cfg(**kw):
                 n_classes=6, n_speakers=3, dropout=0.1, d_state=16, headdim=8,
                 chunk_size=8, ssm_backend="torch")
     base.update(kw)
-    return BiSSMCLConfig(**base)
+    return DiMMERConfig(**base)
 
 
 def rand_dialogue(cfg, n):
@@ -66,7 +66,7 @@ def test_flip_padded():
 def test_padding_invariance():
     """A dialogue must get identical logits alone and when padded inside a batch."""
     cfg = small_cfg()
-    model = BiSSMCL(cfg).eval()
+    model = DiMMER(cfg).eval()
     d_short, d_long = rand_dialogue(cfg, 7), rand_dialogue(cfg, 19)
     alone = collate([d_short])
     batch = collate([d_short, d_long])
@@ -80,7 +80,7 @@ def test_padding_invariance():
 def test_bidirectional_context():
     """Bi-SSM must see future utterances: changing the last utterance changes the first output."""
     cfg = small_cfg()
-    model = BiSSMCL(cfg).eval()
+    model = DiMMER(cfg).eval()
     d = collate([rand_dialogue(cfg, 10)])
     with torch.no_grad():
         y1 = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])["t"][0, 0]
@@ -91,7 +91,7 @@ def test_bidirectional_context():
 
 def test_train_step_all_groups_get_grads():
     cfg = small_cfg()
-    model = BiSSMCL(cfg)
+    model = DiMMER(cfg)
     opt = MultiOptimizer(model, lr=1e-3)
     assert set(opt.opts) == {"t", "a", "v", "fusion"}
     # every parameter belongs to exactly one group
@@ -99,7 +99,7 @@ def test_train_step_all_groups_get_grads():
     assert n_grouped == len(list(model.parameters()))
     batch = collate([rand_dialogue(cfg, n) for n in (5, 12, 9)])
     logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
-    loss, parts = bissm_cl_loss(logits, batch["labels"], batch["mask"], tau=10.0)
+    loss, parts = dimmer_loss(logits, batch["labels"], batch["mask"], tau=10.0)
     opt.zero_grad()
     loss.backward()
     norms = opt.grad_norms()
@@ -110,7 +110,7 @@ def test_train_step_all_groups_get_grads():
 
 def test_modality_dropout_only_in_training():
     cfg = small_cfg(modality_dropout=1.0)
-    model, ref = BiSSMCL(cfg), BiSSMCL(small_cfg())
+    model, ref = DiMMER(cfg), DiMMER(small_cfg())
     ref.load_state_dict(model.state_dict())
     d = collate([rand_dialogue(cfg, n) for n in (6, 9)])
     with torch.no_grad():
@@ -118,7 +118,7 @@ def test_modality_dropout_only_in_training():
         b = ref.eval()({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
     assert all(torch.allclose(a[k], b[k]) for k in a)
     logits = model.train()({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
-    loss, _ = bissm_cl_loss(logits, d["labels"], d["mask"], label_smoothing=0.1)
+    loss, _ = dimmer_loss(logits, d["labels"], d["mask"], label_smoothing=0.1)
     loss.backward()
     assert torch.isfinite(loss)
 
@@ -127,13 +127,13 @@ def test_modality_subsets():
     """Ablation: only the chosen branches are built and trained; the loss covers only their heads."""
     for mods in (("t",), ("a", "v"), ("t", "a", "v")):
         cfg = small_cfg(modalities=mods)
-        model = BiSSMCL(cfg)
+        model = DiMMER(cfg)
         opt = MultiOptimizer(model, lr=1e-3)
         assert set(opt.opts) == set(mods) | {"fusion"}
         d = collate([rand_dialogue(cfg, n) for n in (5, 9)])
         logits = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
         assert set(logits) == set(mods) | {"x"}
-        loss, parts = bissm_cl_loss(logits, d["labels"], d["mask"])
+        loss, parts = dimmer_loss(logits, d["labels"], d["mask"])
         assert set(parts) == {"task"} | {f"{k}_{m}" for k in ("ce", "cl") for m in mods}
         loss.backward()
         assert all(v > 0 for v in opt.grad_norms().values())
@@ -144,10 +144,10 @@ def test_module_ablations():
     for kw in ({"use_ssm": False}, {"bidirectional": False}, {"use_ffn": False}, {"n_lrbm_layers": 0},
                {"use_mcaf": False}, {"use_pe": False}, {"use_speaker": False}):
         cfg = small_cfg(**kw)
-        model = BiSSMCL(cfg)
+        model = DiMMER(cfg)
         d = collate([rand_dialogue(cfg, n) for n in (5, 9)])
         logits = model({m: d[m] for m in "tav"}, d["speakers"], d["mask"])
-        loss, _ = bissm_cl_loss(logits, d["labels"], d["mask"])
+        loss, _ = dimmer_loss(logits, d["labels"], d["mask"])
         loss.backward()
         assert all(p.grad is not None for p in model.parameters()), kw
 
@@ -155,12 +155,12 @@ def test_module_ablations():
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)
-    model = BiSSMCL(cfg)
+    model = DiMMER(cfg)
     opt = MultiOptimizer(model, lr=3e-3)
     batch = collate([rand_dialogue(cfg, n) for n in (6, 8)])
     for _ in range(150):
         logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
-        loss, _ = bissm_cl_loss(logits, batch["labels"], batch["mask"])
+        loss, _ = dimmer_loss(logits, batch["labels"], batch["mask"])
         opt.zero_grad(); loss.backward(); opt.step()
     model.eval()
     with torch.no_grad():
@@ -184,7 +184,7 @@ def test_encoders_tiny_random():
                               CLIPVisionConfig, CLIPVisionModelWithProjection, Wav2Vec2Config,
                               Wav2Vec2FeatureExtractor, Wav2Vec2Model)
 
-    from bissm_cl.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder
+    from dimmer.encoders import BertTextEncoder, ClipVisualEncoder, Wav2Vec2AudioEncoder
 
     with tempfile.TemporaryDirectory() as td:
         vocab = os.path.join(td, "vocab.txt")

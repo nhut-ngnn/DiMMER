@@ -1,10 +1,10 @@
-"""Train / evaluate BiSSM-CL on pre-extracted features.
+"""Train / evaluate DiMMER on pre-extracted features.
 
   python scripts/train.py --data feats/iemocap_rft_wavlm.pkl --dataset iemocap --epochs 50
   # defaults on IEMOCAP (3 seeds: valid WF1 72.26, test session 5 WA 70.59 / WF1 70.53 +- 0.71): d_model 256,
-  # d_state 64, input dropout 0.3, gammas 1,0.25,0.5, KL without detached teacher, on fine-tuned RoBERTa-large text +
+  # d_state 64, input dropout 0.3, lambdas 0.25,0.5, KL without detached teacher, on fine-tuned RoBERTa-large text +
   # WavLM-large (layers 12-19) audio + CLIP-B.
-  # Paper: --d_model 1024 --d_state 512 --input_dropout 0 --gammas 1,1,1 --detach_teacher
+  # Paper: --d_model 1024 --d_state 512 --input_dropout 0 --lambdas 1,1 --detach_teacher
   # IEMOCAP is evaluated leave-one-session-out by default: test on session 5 only, train on sessions 1-4
   # with --valid_ratio of their dialogues held out for epoch selection
   # (--loso_session N for another fold, 0 = train/valid/test split of the features)
@@ -28,8 +28,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from bissm_cl import PRESETS, BiSSMCL, BiSSMCLConfig, MultiOptimizer, bissm_cl_loss  # noqa: E402
-from bissm_cl.data import DialogueDataset, collate, load_features, loso_ids, split_ids  # noqa: E402
+from dimmer import PRESETS, DiMMER, DiMMERConfig, MultiOptimizer, dimmer_loss  # noqa: E402
+from dimmer.data import DialogueDataset, collate, load_features, loso_ids, split_ids  # noqa: E402
 
 
 def seed_all(s):
@@ -83,7 +83,8 @@ def main():
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--lr", type=float)
     ap.add_argument("--tau", type=float)
-    ap.add_argument("--gammas", type=str, help="g1,g2,g3 (IEMOCAP default 1,0.25,0.5; paper 1,1,1)")
+    ap.add_argument("--lambdas", type=str,
+                    help="lambda1,lambda2: weights of the unimodal CE and of the collaborative KL terms (the fused CE has weight 1; default 0.25,0.5; paper 1,1)")
     ap.add_argument("--dropout", type=float)
     ap.add_argument("--d_model", type=int, default=256, help="paper: 1024")
     ap.add_argument("--d_state", type=int, default=64, help="paper: 512")
@@ -139,12 +140,9 @@ def main():
     for k in ("batch_size", "lr", "tau"):
         if getattr(args, k) is not None:
             tr[k] = getattr(args, k)
-    if args.gammas:
-        tr["gammas"] = tuple(float(x) for x in args.gammas.split(","))
-    # Adam is ~invariant to a global loss scale, so only the ratios of the weights matter: the largest is set to 1
-    g_max = max(tr["gammas"])
-    assert g_max > 0, tr["gammas"]
-    tr["gammas"] = tuple(g / g_max for g in tr["gammas"])
+    if args.lambdas:
+        tr["lambdas"] = tuple(float(x) for x in args.lambdas.split(","))
+    assert len(tr["lambdas"]) == 2 and min(tr["lambdas"]) >= 0, tr["lambdas"]
 
     seed_all(args.seed)
     if args.no_cudnn:
@@ -176,9 +174,9 @@ def main():
         mcfg["dropout"] = args.dropout
     if args.paper_arch:
         mcfg.update(input_norm=False, spk_init_std=1.0, mcaf_residual=False)
-    cfg = BiSSMCLConfig(**mcfg)
+    cfg = DiMMERConfig(**mcfg)
 
-    model = BiSSMCL(cfg).to(dev)
+    model = DiMMER(cfg).to(dev)
     class_w = None
     if args.class_weights != "none":
         cnt = np.bincount([l for i in train_ids for l in data["dialogues"][i]["labels"] if l >= 0],
@@ -200,7 +198,7 @@ def main():
           f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)}"
           + (f" (LOSO, test = session {args.loso_session})" if loso else "") + f" | device {dev}")
     print(f"modalities: {'+'.join(model.mods)}")
-    print(f"loss weights (normalised, max 1): gammas {tuple(round(g, 4) for g in tr['gammas'])} | tau {tr['tau']} | "
+    print(f"loss weights: fused CE 1, lambda1 (unimodal CE) {tr['lambdas'][0]}, lambda2 (KL) {tr['lambdas'][1]} | tau {tr['tau']} | "
           f"lr {tr['lr']} | batch {tr['batch_size']}")
 
     best, log, cand = {"epoch": None}, [], {}   # cand: epoch -> (wf1, loss, state, valid, test)
@@ -213,7 +211,7 @@ def main():
         for b in pbar:
             b = to_dev(b, dev)
             logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
-            loss, parts = bissm_cl_loss(logits, b["labels"], b["mask"], tau=tr["tau"], gammas=tr["gammas"],
+            loss, parts = dimmer_loss(logits, b["labels"], b["mask"], tau=tr["tau"], lambdas=tr["lambdas"],
                                         kl_direction=args.kl_direction,
                                         detach_teacher=args.detach_teacher,
                                         label_smoothing=args.label_smoothing, class_weights=class_w,

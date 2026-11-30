@@ -1,4 +1,4 @@
-"""Inference + complexity on the IEMOCAP test set (Session 5, 31 dialogues) for DiMMER (BiSSM-CL, this repo) and
+"""Inference + complexity on the IEMOCAP test set (Session 5, 31 dialogues) for DiMMER (this repo) and
 the baselines M3NET, CORECT and DiGemo, from the self-contained bundle in this repo (copy the whole folder to the
 Jetson Orin and run there):
 
@@ -154,11 +154,11 @@ def _first_n(items, n, length):
 
 def build_dimmer(torch, dev):
     sys.path.insert(0, ROOT)
-    from bissm_cl import BiSSMCL, BiSSMCLConfig
-    from bissm_cl.data import DialogueDataset, collate
+    from dimmer import DiMMER, DiMMERConfig
+    from dimmer.data import DialogueDataset, collate
 
     ck = load_ckpt(torch, os.path.join(WEIGHTS, "dimmer", "dimmer_iemocap_seed260.pth"))
-    model = BiSSMCL(BiSSMCLConfig(**ck["cfg"]))
+    model = DiMMER(DiMMERConfig(**ck["cfg"]))
     model.load_state_dict(ck["model"])
     data = pickle.load(open(os.path.join(DATA, "dimmer_iemocap_test.pkl"), "rb"))
     ds = DialogueDataset(data, data["splits"]["test"])

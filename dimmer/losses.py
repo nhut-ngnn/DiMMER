@@ -1,4 +1,4 @@
-"""Training objective of BiSSM-CL (Sec. 3.4-3.5, Eq. 17-25)."""
+"""Training objective of DiMMER (collaborative learning of BiSSM-CL, Sec. 3.4-3.5, Eq. 17-25)."""
 from __future__ import annotations
 
 import torch
@@ -8,12 +8,12 @@ UNI = ("t", "a", "v")
 ALL = ("t", "a", "v", "x")
 
 
-def bissm_cl_loss(
+def dimmer_loss(
     logits: dict,
     labels: torch.Tensor,
     mask: torch.Tensor,
     tau: float = 1.0,
-    gammas=(1.0, 1.0, 1.0),
+    lambdas=(1.0, 1.0),
     kl_direction: str = "paper",
     detach_teacher: bool = False,
     tau_sq: bool = False,
@@ -21,7 +21,10 @@ def bissm_cl_loss(
     label_smoothing: float = 0.0,
 ):
     """
-    L = g1 * L_task + g2 * sum_m L_m^ce + g3 * sum_m L_m^cl    (Eq. 25)
+    L = L_task + lambda1 * sum_m L_m^ce + lambda2 * sum_m L_m^cl    (Eq. 25)
+
+    lambdas = (lambda1, lambda2): weights of the unimodal CE terms and of the collaborative KL terms; the fused
+    CE term L_task has weight 1.
 
     L_m^cl = 1/3 * sum_{k != m, k in {t,a,v,x}} KL(P_m || P_k)  (Eq. 21-24)
 
@@ -60,8 +63,8 @@ def bissm_cl_loss(
     # Eq. (22-24): mean over the other heads (= 1/3 sum with the three modalities)
     l_cl = {m: sum(kl(m, k) for k in heads if k != m) / (len(heads) - 1) for m in uni}
 
-    g1, g2, g3 = gammas
-    total = g1 * l_task + g2 * sum(l_ce.values()) + g3 * sum(l_cl.values())
+    lam1, lam2 = lambdas
+    total = l_task + lam1 * sum(l_ce.values()) + lam2 * sum(l_cl.values())
     parts = {"task": l_task.item()}
     parts.update({f"ce_{m}": v.item() for m, v in l_ce.items()})
     parts.update({f"cl_{m}": v.item() for m, v in l_cl.items()})
