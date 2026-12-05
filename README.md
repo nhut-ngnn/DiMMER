@@ -35,29 +35,6 @@ L    = CE(Ŷ_x) + λ1·Σ_m CE(Ŷ_m) + λ2·Σ_m (1/3) Σ_{k≠m} KL(P_m^τ ‖ 
 
 The diagram is in `figures/dimmer_workflow.drawio` (draw.io / diagrams.net).
 
-## Results
-
-IEMOCAP (6 classes): leave-one-session-out, Session 5 for testing only, 10% of the Session 1-4 dialogues for
-validation. MELD (7 classes): official split. The epoch is selected on validation data. Mean ± std over
-**5 random seeds**.
-
-| Dataset | WA | UA | WF1 |
-|---|---|---|---|
-| IEMOCAP | 70.17 ± 0.73 | 67.18 ± 1.01 | 69.97 ± 0.87 |
-| MELD | 67.74 ± 0.17 | 48.82 ± 0.36 | 66.94 ± 0.06 |
-
-**Ablations** (WF1, mean of 3 seeds)
-
-| Modalities | T | A | V | A+T | A+V | V+T | A+T+V |
-|---|---|---|---|---|---|---|---|
-| IEMOCAP | 67.85 | 57.49 | 34.51 | 70.40 | 56.68 | 68.43 | 70.21 |
-| MELD | 66.36 | 46.17 | 31.67 | 66.82 | 45.74 | 66.64 | 66.95 |
-
-| Variant | Full | w/o Bi-SSM | Forward SSM | w/o LRBM | w/o MCAF | w/o PE | w/o speaker |
-|---|---|---|---|---|---|---|---|
-| IEMOCAP | 70.21 | 70.00 | 70.14 | 69.99 | 69.49 | 69.37 | 69.89 |
-| MELD | 66.95 | 66.95 | 66.81 | 66.87 | 67.07 | 66.98 | 66.72 |
-
 ## Installation
 
 ```bash
