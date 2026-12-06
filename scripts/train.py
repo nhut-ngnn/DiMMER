@@ -79,7 +79,7 @@ def format_cm(cm, names, title):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", help="features pickle (required unless --resume)")
     ap.add_argument("--dataset", default="iemocap", choices=list(PRESETS))
     ap.add_argument("--epochs", type=int, default=50)
     ap.add_argument("--batch_size", type=int, default=8)
@@ -135,6 +135,13 @@ def main():
                          "lowers the seed variance of a 5M model trained on ~100 dialogues")
     ap.add_argument("--logit_adjust", type=float, default=0.0,
                     help="> 0: logit-adjusted CE with tau = this value and the train label prior")
+    ap.add_argument("--resume", default=None,
+                    help="run directory with last.pt: continue training from its last finished epoch up to "
+                         "--epochs (give a larger --epochs to train longer); the model / data arguments are "
+                         "taken from its config.json")
+    ap.add_argument("--stop_after", type=int, default=0,
+                    help="> 0: stop after this epoch (schedule still laid out for --epochs); continue with --resume")
+    ap.add_argument("--no_last_ckpt", action="store_true", help="do not write last.pt after every epoch")
     ap.add_argument("--kl_mode", default="mutual", choices=["mutual", "fused_teacher"],
                     help="mutual = Eq. (18); fused_teacher = unimodal heads distil from the detached fused head")
     ap.add_argument("--select", default="wf1_loss", choices=["wf1_loss", "wf1"],
@@ -148,6 +155,17 @@ def main():
     ap.add_argument("--tag", default="", help="added to the run directory name")
     ap.add_argument("--out_dir", default="runs")
     args = ap.parse_args()
+    if args.resume:
+        # resume with the arguments of the original run; only --epochs / --resume (and logging) may change
+        old = json.load(open(os.path.join(args.resume, "config.json")))["args"]
+        keep = {"resume": args.resume, "epochs": args.epochs, "no_last_ckpt": args.no_last_ckpt,
+                "stop_after": args.stop_after}
+        for k, v in old.items():
+            setattr(args, k, v)
+        for k, v in keep.items():
+            setattr(args, k, v)
+    if not args.data:
+        ap.error("--data is required (or --resume a run)")
 
     preset = PRESETS[args.dataset]
     tr = dict(preset["train"])
@@ -226,9 +244,12 @@ def main():
             p.requires_grad_(False)
     eval_model = ema_model if ema_model is not None else model
 
-    name = "_".join(x for x in (args.dataset, args.tag, f"seed{args.seed}", time.strftime("%Y%m%d-%H%M%S")) if x)
-    run = os.path.join(args.out_dir, name)
-    os.makedirs(run, exist_ok=True)
+    if args.resume:
+        run = args.resume
+    else:
+        name = "_".join(x for x in (args.dataset, args.tag, f"seed{args.seed}", time.strftime("%Y%m%d-%H%M%S")) if x)
+        run = os.path.join(args.out_dir, name)
+        os.makedirs(run, exist_ok=True)
     json.dump({"model": cfg.to_dict(), "train": tr, "args": vars(args)}, open(f"{run}/config.json", "w"), indent=2)
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M | "
           f"dialogues train/valid/test = {len(train_ids)}/{len(valid_ids)}/{len(test_ids)}"
@@ -238,8 +259,30 @@ def main():
           f"lr {tr['lr']} | batch {tr['batch_size']}")
 
     best, log, cand = {"epoch": None}, [], {}   # cand: epoch -> (wf1, loss, state, valid, test)
+    start_ep = 1
+    if args.resume:
+        try:
+            ck = torch.load(os.path.join(run, "last.pt"), map_location="cpu", weights_only=False)
+        except TypeError:   # torch < 1.13 has no weights_only
+            ck = torch.load(os.path.join(run, "last.pt"), map_location="cpu")
+        model.load_state_dict(ck["model"])
+        if ema_model is not None:
+            ema_model.load_state_dict(ck["ema"])
+        opt.load_state_dict(ck["opt"])
+        for sc, sd in zip(scheds, ck["scheds"]):
+            sc.load_state_dict(sd)
+        best, log, cand = ck["best"], ck["log"], ck["cand"]
+        random.setstate(ck["rng"]["py"]); np.random.set_state(ck["rng"]["np"])
+        torch.set_rng_state(ck["rng"]["torch"])
+        if torch.cuda.is_available() and ck["rng"].get("cuda") is not None:
+            torch.cuda.set_rng_state_all(ck["rng"]["cuda"])
+        start_ep = ck["epoch"] + 1
+        print(f"resumed {run} after epoch {ck['epoch']} (best epoch {best['epoch']}); training to epoch {args.epochs}")
+        if scheds and ck.get("total_epochs") not in (None, args.epochs):
+            print(f"note: the cosine schedule was laid out for {ck['total_epochs']} epochs and now spans "
+                  f"{args.epochs}: the lr jumps to the new curve")
     tol = args.wf1_tol if args.select == "wf1_loss" else 0.0
-    ep_bar = tqdm(range(1, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
+    ep_bar = tqdm(range(start_ep, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
     for ep in ep_bar:
         model.train()
         t0, tot, gn = time.time(), 0.0, None
@@ -304,6 +347,18 @@ def main():
                      **({"valid_y": va["y"], "valid_probs": va["probs"]} if va else {}), **heads)
         ep_bar.set_postfix(loss=f"{rec['loss']:.4f}", best_wf1=f"{best['wf1']:.2f}", best_ep=best["epoch"])
         json.dump(log, open(f"{run}/log.json", "w"), indent=2)
+        if not args.no_last_ckpt:   # everything needed to continue training from this epoch (--resume)
+            ck = {"epoch": ep, "total_epochs": args.epochs, "model": model.state_dict(),
+                  "ema": ema_model.state_dict() if ema_model is not None else None,
+                  "opt": opt.state_dict(), "scheds": [sc.state_dict() for sc in scheds],
+                  "best": best, "log": log, "cand": cand, "cfg": cfg.to_dict(),
+                  "rng": {"py": random.getstate(), "np": np.random.get_state(), "torch": torch.get_rng_state(),
+                          "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}}
+            torch.save(ck, f"{run}/last.pt.tmp")
+            os.replace(f"{run}/last.pt.tmp", f"{run}/last.pt")   # atomic: a crash never leaves a broken file
+        if args.stop_after and ep >= args.stop_after and ep < args.epochs:
+            print(f"stopped after epoch {ep} (--stop_after); continue with: --resume {run} --epochs {args.epochs}")
+            break
     json.dump({"best_epoch": best["epoch"], "select": args.select, "select_wf1": best["wf1"],
                "select_loss": best["loss"],
                "test": {k: best["test"][k] for k in ("wa", "ua", "wf1", "per_class_f1", "cm")}},
