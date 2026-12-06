@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from .graph import MultimodalGraph
 from .modules import LRBM, MCAF, Classifier, SinusoidalPE
 
 MODALITIES = ("t", "a", "v")
@@ -53,6 +54,13 @@ class DiMMERConfig:
     # The last gate layers start at zero: 'gated' starts exactly as 'sum'; 'gated_moe' starts as the mean of the heads.
     fusion: str = "sum"
     gate_hidden: int = 256
+    # multimodal relational dialogue graph after CORECT (dimmer/graph.py; branch linh_dev):
+    #   'none' off; 'pre' H_m <- Graph(H)_m before MCAF (feeds the fusion and the unimodal heads);
+    #   'post' parallel branch: O_x <- O_x + sum_m Graph(H)_m
+    graph: str = "none"
+    graph_wp: int = 11
+    graph_wf: int = 5
+    graph_speaker: bool = False
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
@@ -103,6 +111,9 @@ class DiMMER(nn.Module):
             ])
             for m in self.mods
         })
+        assert cfg.graph in ("none", "pre", "post"), cfg.graph
+        self.graph = (MultimodalGraph(d, len(self.mods), cfg.graph_wp, cfg.graph_wf, cfg.graph_speaker, cfg.n_heads,
+                                      cfg.dropout) if cfg.graph != "none" else None)
         # Sec 3.3.2: modality fusion
         attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
         self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, self.mods, cfg.mcaf_residual) if cfg.use_mcaf else None
@@ -159,6 +170,11 @@ class DiMMER(nn.Module):
                     u = layer(u, lengths, mask)
             H[m] = u                                                     # H_m
 
+        G = None
+        if self.graph is not None:
+            G = dict(zip(self.mods, self.graph([H[m] for m in self.mods], speakers.clamp(min=0), mask)))
+            if self.cfg.graph == "pre":
+                H = G
         if self.cfg.use_mcaf:
             O, H_F = self.mcaf(H, mask)
         else:
@@ -171,6 +187,8 @@ class DiMMER(nn.Module):
             g = self.gate(cat).softmax(-1)                               # (B, L, M) modality weights
             O["x"] = len(self.mods) * sum(g[..., i:i + 1] * O[m] for i, m in enumerate(self.mods))
             gates["modality"] = g
+        if self.cfg.graph == "post":
+            O["x"] = O["x"] + sum(G[m] for m in self.mods)
         logits = {m: self.cls[m](O[m]) for m in self.mods + ("x",)}
         if self.cfg.fusion == "gated_moe":
             b = self.moe_gate(cat).softmax(-1)                           # (B, L, M+1) weights of heads x, t, a, v

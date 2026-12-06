@@ -152,6 +152,37 @@ def test_module_ablations():
         assert all(p.grad is not None for p in model.parameters()), kw
 
 
+def test_graph_modes():
+    """The multimodal graph (pre / post, with and without speaker relations): padding invariance, every parameter
+    gets a gradient, and the window restricts context (an utterance outside it cannot change the output)."""
+    for kw in ({"graph": "pre"}, {"graph": "post"}, {"graph": "pre", "graph_speaker": True}):
+        cfg = small_cfg(**kw)
+        model = DiMMER(cfg).eval()
+        d_short, d_long = rand_dialogue(cfg, 7), rand_dialogue(cfg, 19)
+        alone, batch = collate([d_short]), collate([d_short, d_long])
+        with torch.no_grad():
+            la = model({m: alone[m] for m in "tav"}, alone["speakers"], alone["mask"])
+            lb = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+        for k in la:
+            assert torch.allclose(la[k][0], lb[k][0, :7], atol=1e-5), (kw, k)
+        model.train()
+        logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+        loss, _ = dimmer_loss(logits, batch["labels"], batch["mask"])
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters()), kw
+    from dimmer.graph import MultimodalGraph
+    g = MultimodalGraph(8, 3, wp=2, wf=1, heads=2, dropout=0.0).eval()
+    H = [torch.randn(1, 10, 8) for _ in range(3)]
+    mask = torch.ones(1, 10, dtype=torch.bool)
+    spk = torch.zeros(1, 10, dtype=torch.long)
+    H2 = [h.clone() for h in H]
+    H2[0][0, 9] += 5.0                      # reaches i >= 9 - wf = 8 in one hop, i >= 7 in two
+    with torch.no_grad():
+        o1, o2 = g(H, spk, mask), g(H2, spk, mask)
+    assert all(torch.allclose(a[0, :5], b[0, :5], atol=1e-6) for a, b in zip(o1, o2))
+    assert not torch.allclose(o1[0][0, 8], o2[0][0, 8])
+
+
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)
