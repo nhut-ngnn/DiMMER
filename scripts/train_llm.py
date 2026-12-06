@@ -54,6 +54,13 @@ def main():
     ap.add_argument("--dataset", default="iemocap", choices=list(PRESETS))
     ap.add_argument("--llm", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--load_4bit", action="store_true")
+    ap.add_argument("--init_dimmer", default="",
+                    help="best.pt of a trained DiMMER (scripts/train.py) to start the branches and MCAF from; "
+                         "a directory is searched for <dataset>_<tag>_seed<seed>_*/best.pt with --init_tag")
+    ap.add_argument("--init_tag", default="")
+    ap.add_argument("--freeze_dimmer", action="store_true", help="train only the LLM (LoRA), soft tokens and head")
+    ap.add_argument("--residual", action="store_true",
+                    help="keep DiMMER's MCAF fusion; the LLM adds a correction to its logits (zero-initialised)")
     ap.add_argument("--lora_r", type=int, default=16)
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--lr", type=float, default=1e-4, help="DiMMER branches, soft tokens, head")
@@ -75,7 +82,7 @@ def main():
     if args.resume:
         saved = json.load(open(os.path.join(args.resume, "config.json")))["args"]
         keep = {"resume": args.resume, "epochs": args.epochs}
-        args = argparse.Namespace(**{**saved, **keep})
+        args = argparse.Namespace(**{"residual": False, **saved, **keep})
     assert args.data and args.manifest, "--data and --manifest are required"
 
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed); torch.cuda.manual_seed_all(args.seed)
@@ -89,16 +96,33 @@ def main():
     preset = PRESETS[args.dataset]
     mcfg = dict(preset["model"])
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"], d_visual=data["dims"]["visual"],
-                d_model=args.d_model, d_ffn=args.d_model, d_state=args.d_state, use_mcaf=False,
+                d_model=args.d_model, d_ffn=args.d_model, d_state=args.d_state, use_mcaf=args.residual,
                 input_dropout=args.input_dropout, n_classes=len(data["label_names"]))
     mcfg["n_speakers"] = max(1 + int(max(max(d["speakers"]) for d in data["dialogues"].values())),
                              mcfg.get("n_speakers", 1))
     mcfg["max_len"] = max(512, int(max(len(d["labels"]) for d in data["dialogues"].values())))
     if args.dropout is not None:
         mcfg["dropout"] = args.dropout
+    if args.init_dimmer:
+        import glob
+        path = args.init_dimmer
+        if os.path.isdir(path):
+            hits = sorted(glob.glob(os.path.join(path, f"{args.dataset}_{args.init_tag}_seed{args.seed}_*", "best.pt")))
+            assert len(hits) == 1, hits
+            path = hits[0]
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+        mcfg = dict(ck["cfg"])               # same architecture as the trained model
+        args.init_dimmer = path
     dimmer = DiMMER(DiMMERConfig(**mcfg)).to(dev)
+    if args.init_dimmer:
+        dimmer.load_state_dict(ck["model"])
+        print(f"DiMMER initialised from {path}")
+    if args.freeze_dimmer:
+        for p in dimmer.parameters():
+            p.requires_grad_(False)
     llm, tok = build_llm(args)
-    model = DiMMERLLM(dimmer, llm, tok, [NAMES.get(n, n) for n in data["label_names"]], args.max_utt_tokens)
+    model = DiMMERLLM(dimmer, llm, tok, [NAMES.get(n, n) for n in data["label_names"]], args.max_utt_tokens,
+                      residual=args.residual)
     model.soft.to(dev); model.head.to(dev); model.emo.data = model.emo.data.to(dev)
     tr = preset["train"]
 
@@ -155,6 +179,8 @@ def main():
     order = list(tr_ids)
     for ep in range(start, args.epochs + 1):
         model.train()
+        if args.freeze_dimmer:
+            model.dimmer.eval()          # frozen: no dropout noise in the pretrained branches
         random.shuffle(order)
         t0, tot = time.time(), 0.0
         opt.zero_grad()
