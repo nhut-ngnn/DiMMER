@@ -61,6 +61,8 @@ class DiMMERConfig:
     graph_wp: int = 11
     graph_wf: int = 5
     graph_speaker: bool = False
+    graph_dropout: float | None = None   # None -> dropout
+    graph_edge_drop: float = 0.0         # DropEdge probability (training only)
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
@@ -113,7 +115,8 @@ class DiMMER(nn.Module):
         })
         assert cfg.graph in ("none", "pre", "post"), cfg.graph
         self.graph = (MultimodalGraph(d, len(self.mods), cfg.graph_wp, cfg.graph_wf, cfg.graph_speaker, cfg.n_heads,
-                                      cfg.dropout) if cfg.graph != "none" else None)
+                                      cfg.dropout if cfg.graph_dropout is None else cfg.graph_dropout,
+                                      cfg.graph_edge_drop) if cfg.graph != "none" else None)
         # Sec 3.3.2: modality fusion
         attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
         self.mcaf = MCAF(d, cfg.n_heads, attn_dropout, self.mods, cfg.mcaf_residual) if cfg.use_mcaf else None

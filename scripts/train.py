@@ -104,6 +104,8 @@ def main():
     ap.add_argument("--graph_wp", type=int, default=11)
     ap.add_argument("--graph_wf", type=int, default=5)
     ap.add_argument("--graph_speaker", action="store_true", help="split temporal relations by same/other speaker")
+    ap.add_argument("--graph_dropout", type=float, default=None, help="dropout inside the graph (default: --dropout)")
+    ap.add_argument("--graph_edge_drop", type=float, default=0.0, help="DropEdge probability in the graph")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
                          "gated_moe = gated + gate over the logits of the fused and unimodal heads")
@@ -202,6 +204,7 @@ def main():
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 graph=args.graph, graph_wp=args.graph_wp, graph_wf=args.graph_wf, graph_speaker=args.graph_speaker,
+                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
                 use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,

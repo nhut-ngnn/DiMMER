@@ -5,6 +5,7 @@ Nodes: one per (utterance i, modality m), features H_m[i] from the Bi-Mamba bran
   multimodal i <- i across modalities m' -> m (same utterance); type = (m', m)
 Layer 1: relational GCN (per-relation weights, mean over each relation's neighbours, plus a root weight).
 Layer 2: graph transformer (multi-head attention restricted to the edges, plus a root/skip weight).
+Regularisation: dropout inside both layers and DropEdge (training only).
 Dense per dialogue (N = M * L nodes, L <= ~110 on IEMOCAP), so no torch_geometric dependency; padding nodes have no
 edges and their outputs are zeroed.
 """
@@ -17,9 +18,10 @@ import torch.nn.functional as F
 
 class MultimodalGraph(nn.Module):
     def __init__(self, d: int, n_mods: int, wp: int = 11, wf: int = 5, speaker: bool = False, heads: int = 8,
-                 dropout: float = 0.5):
+                 dropout: float = 0.5, edge_drop: float = 0.0):
         super().__init__()
         assert d % heads == 0
+        self.edge_drop = edge_drop
         self.M, self.wp, self.wf, self.speaker, self.h = n_mods, wp, wf, speaker, heads
         self.n_temp = 3 * n_mods * (2 if speaker else 1)
         self.R = self.n_temp + n_mods * (n_mods - 1)
@@ -63,6 +65,11 @@ class MultimodalGraph(nn.Module):
         B, L = mask.shape
         x = torch.cat(H, 1)                                                  # (B, N, d)
         rel = self.relations(speakers, mask)
+        if self.training and self.edge_drop > 0:     # DropEdge: remove each edge except self-loops independently
+            N = rel.shape[-1]
+            drop = (torch.rand(rel.shape, device=rel.device) < self.edge_drop) & \
+                ~torch.eye(N, dtype=torch.bool, device=rel.device)
+            rel = rel.masked_fill(drop, -1)
         node = mask.repeat(1, self.M).unsqueeze(-1).to(x.dtype)              # (B, N, 1)
         # layer 1: RGCN
         xr = torch.einsum("bnd,rde->bnre", x, self.w_rel.to(x.dtype))        # (B, N, R, d)

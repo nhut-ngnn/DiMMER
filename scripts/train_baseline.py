@@ -70,15 +70,16 @@ def build(name, dims, n_classes, train_labels, dev):
     if name == "corect":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "corect"))
         import corect
-        ck_args = dict(dataset="iemocap_4", device=str(dev), wp=11, wf=5, hidden_size=100, rnn="transformer",
+        assert n_classes in (4, 6), "CORECT's label tables: iemocap_4 (4 classes), iemocap (6)"
+        ds = "iemocap_4" if n_classes == 4 else "iemocap"
+        ck_args = dict(dataset=ds, device=str(dev), wp=11, wf=5, hidden_size=100, rnn="transformer",
                        class_weight=False, modalities="atv", gcn_conv="rgcn", encoder_nlayers=2,
                        graph_transformer_nheads=7, use_highway=False, edge_type="temp_multi", use_speaker=True,
                        no_gnn=False, use_graph_transformer=True, use_crossmodal=True, crossmodal_nheads=2,
                        num_crossmodal=2, self_att_nheads=2, num_self_att=3, drop_rate=0.5, batch_size=10,
                        emotion=None, max_grad_value=-1, optimizer="adam", scheduler="reduceLR",
-                       dataset_embedding_dims={"iemocap_4": {"a": dims["audio"], "t": dims["text"],
+                       dataset_embedding_dims={ds: {"a": dims["audio"], "t": dims["text"],
                                                              "v": dims["visual"]}})
-        assert n_classes == 4, "CORECT's label table: iemocap_4 = 4 classes (use iemocap for 6)"
         args = SimpleNamespace(**ck_args)
         model = corect.CORECT(args).to(dev)
 
