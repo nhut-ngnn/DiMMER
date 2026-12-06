@@ -110,6 +110,8 @@ def main():
     ap.add_argument("--base_feats", default=None,
                     help="pickle to copy the other modalities from (required unless --modalities t,a,v)")
     ap.add_argument("--batch_size", type=int, default=32)
+    ap.add_argument("--num_workers", type=int, default=0,
+                    help="> 0: load the audio / video of the dialogues in parallel worker processes")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no_cudnn", action="store_true", help="needed on old GPUs (e.g. K80)")
     args = ap.parse_args()
@@ -148,7 +150,22 @@ def main():
     out = {"dialogues": {}, "splits": defaultdict(list), "label_names": label_names, "dims": dims,
            "encoders": {**(base.get("encoders", {}) if base else {}), **vars(args)}}
 
-    for did, utts in tqdm(dialogs.items(), total=len(dialogs), desc="extract", unit="dlg", dynamic_ncols=True):
+    class _Raw(torch.utils.data.Dataset):   # audio / frames of one dialogue, loaded in a worker
+        def __init__(self, items):
+            self.items = items
+
+        def __len__(self):
+            return len(self.items)
+
+        def __getitem__(self, i):
+            did, utts = self.items[i]
+            waves = [load_audio(u["audio"]) for u in utts] if "a" in mods else None
+            frames = [load_frames(u, args.n_frames) for u in utts] if "v" in mods else None
+            return did, utts, waves, frames
+
+    loader = torch.utils.data.DataLoader(_Raw(list(dialogs.items())), batch_size=None, shuffle=False,
+                                         num_workers=args.num_workers, collate_fn=lambda x: x)
+    for did, utts, waves, frames in tqdm(loader, total=len(dialogs), desc="extract", unit="dlg", dynamic_ncols=True):
         utt_ids = [u.get("utt_id", f"{did}_{u['index']}") for u in utts]
         if base:
             b = base["dialogues"][did]
@@ -162,8 +179,8 @@ def main():
                            for i in range(0, len(texts), args.batch_size)]).numpy()
         else:
             T = b["text"]
-        A = ae([load_audio(u["audio"]) for u in utts]).cpu().numpy() if ae else b["audio"]
-        V = ve([load_frames(u, args.n_frames) for u in utts]).cpu().numpy() if ve else b["visual"]
+        A = ae(waves).cpu().numpy() if ae else b["audio"]
+        V = ve(frames).cpu().numpy() if ve else b["visual"]
 
         if args.speaker_mode == "global":
             spk = [spk_vocab.setdefault(u["speaker"], len(spk_vocab)) for u in utts]

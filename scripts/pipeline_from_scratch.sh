@@ -24,7 +24,8 @@ else
 fi
 
 # 1) frozen features (text / audio placeholders are replaced below; visual = CLIP ViT-B/32)
-[ -f feats/$DS.pkl ] || python scripts/extract_features.py --manifest $MAN --out feats/$DS.pkl --labels $LABELS --device cuda
+[ -f feats/$DS.pkl ] || python scripts/extract_features.py --manifest $MAN --out feats/$DS.pkl --labels $LABELS --device cuda \
+    --num_workers ${NUM_WORKERS:-16}
 # 2) RoBERTa-large fine-tuned with +-8 utterances of context
 [ -f feats/${DS}_rft.pkl ] || python scripts/finetune_text.py --manifest $MAN --labels $LABELS \
     --base_feats feats/$DS.pkl --out feats/${DS}_rft.pkl --model roberta-large $LOSO --freeze_layers 8 \
