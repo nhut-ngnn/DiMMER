@@ -16,8 +16,11 @@ if [ "$DS" = meld ]; then
 else
   LABELS=hap,sad,neu,ang,exc,fru
   MAN=data/iemocap/iemocap.jsonl; LOSO="--loso_session 5"
+  # checked with --check_layout: the woman is on the LEFT in SesNF dialogues but on the RIGHT in SesNM ones
+  # (README's "--female_side left" crops the listener instead of the speaker in every SesNM dialogue)
+  FEMALE_SIDE=${FEMALE_SIDE:-Ses01F=left,Ses01M=right,Ses02F=left,Ses02M=right,Ses03F=left,Ses03M=right,Ses04F=left,Ses04M=right,Ses05F=left,Ses05M=right}
   [ -f $MAN ] || python scripts/build_iemocap_manifest.py --root "$RAW/IEMOCAP_full_release" --out_dir data/iemocap \
-      --female_side left --n_frames 8 --face_detect
+      --female_side "$FEMALE_SIDE" --n_frames 8 --face_detect
 fi
 
 # 1) frozen features (text / audio placeholders are replaced below; visual = CLIP ViT-B/32)
