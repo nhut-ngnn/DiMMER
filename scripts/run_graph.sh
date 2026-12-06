@@ -21,5 +21,8 @@ for g in pre post; do
   train feats/iemocap_cf_aft.pkl cf_aft_graph_$g --graph $g
 done
 train feats/iemocap4_cf_aft.pkl iemo4_cf_aft_graph_prespk --graph pre --graph_speaker
+train feats/iemocap_cf_aft.pkl cf_aft_graph_prespk --graph pre --graph_speaker
+train feats/iemocap4_cf_aft.pkl iemo4_cf_aft_graph_postspk --graph post --graph_speaker
+train feats/iemocap_cf_aft.pkl cf_aft_graph_postspk --graph post --graph_speaker
 python scripts/summarize_runs.py $OUT | grep -E "config|cf_aft"
 echo GRAPH_DONE
