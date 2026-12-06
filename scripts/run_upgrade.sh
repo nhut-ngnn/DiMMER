@@ -12,6 +12,7 @@ OUT=runs/upgrade
 IEMO=${IEMO:-feats/iemocap_rft_wavlm.pkl}
 MELD=${MELD:-feats/meld_rft_wavlm.pkl}
 GPU_FLAGS="${GPU_FLAGS:-}"
+DATASETS="${DATASETS:-iemocap meld}"    # e.g. DATASETS=meld
 
 run() {  # run <dataset> <features> <tag> [extra train.py args...]
   local ds=$1 data=$2 tag=$3; shift 3
@@ -23,7 +24,7 @@ run() {  # run <dataset> <features> <tag> [extra train.py args...]
 UP="--sched cosine --warmup_epochs 2 --ema 0.99"          # optimisation: cosine + warm-up + EMA weights
 case "${1:-train}" in
   train)
-    for ds in iemocap meld; do
+    for ds in $DATASETS; do
       data=$([ $ds = iemocap ] && echo "$IEMO" || echo "$MELD")
       run $ds "$data" base                                                     # paper setting (reference)
       run $ds "$data" opt     $UP
@@ -33,9 +34,11 @@ case "${1:-train}" in
       run $ds "$data" la_wd   $UP --kl_mode fused_teacher --logit_adjust 0.5 --optimizer adamw --weight_decay 0.01
     done
     # MELD: the paper lr (5e-6, constant) barely moves the model away from the text branch (std 0.06)
-    for lr in 3e-5 1e-4; do
-      run meld "$MELD" "lr$lr" $UP --kl_mode fused_teacher --logit_adjust 0.5 --lr $lr
-    done
+    if [[ " $DATASETS " == *" meld "* ]]; then
+      for lr in 3e-5 1e-4; do
+        run meld "$MELD" "lr$lr" $UP --kl_mode fused_teacher --logit_adjust 0.5 --lr $lr
+      done
+    fi
     ;;
   feats)
     # 1) fine-tuned WavLM-large (LOSO on IEMOCAP: test session 5 never seen), replaces the frozen layer mean
