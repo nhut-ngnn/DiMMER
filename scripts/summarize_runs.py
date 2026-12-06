@@ -21,11 +21,12 @@ def main():
     for f in sorted(glob.glob(os.path.join(args.root, "*", "summary.json"))):
         cfg = json.load(open(os.path.join(os.path.dirname(f), "config.json")))
         tag = f"{cfg['args']['dataset']}:{cfg['args']['tag'] or 'default'}"
-        groups[tag].append(json.load(open(f))["test"])
-    print(f"{'config':40s} {'n':>2s} {'WA':>13s} {'UA':>13s} {'WF1':>13s}")
+        sm = json.load(open(f))
+        groups[tag].append({**sm["test"], "valid_wf1": sm.get("select_wf1", sm.get("valid", {}).get("wf1", float("nan")))})
+    print(f"{'config':40s} {'n':>2s} {'WA':>13s} {'UA':>13s} {'WF1':>13s} {'valid WF1':>13s}")
     for tag, rs in sorted(groups.items()):
         cells = []
-        for k in ("wa", "ua", "wf1"):
+        for k in ("wa", "ua", "wf1", "valid_wf1"):
             v = np.array([r[k] for r in rs])
             cells.append(f"{v.mean():6.2f}±{v.std(ddof=1) if len(v) > 1 else 0:4.2f}")
         print(f"{tag:40s} {len(rs):2d} " + " ".join(f"{c:>13s}" for c in cells))
