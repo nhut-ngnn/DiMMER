@@ -14,11 +14,19 @@ MELD=${MELD:-feats/meld_rft_wavlm.pkl}
 GPU_FLAGS="${GPU_FLAGS:-}"
 DATASETS="${DATASETS:-iemocap meld}"    # e.g. DATASETS=meld
 
+PAR="${PAR:-1}"     # seeds trained at the same time (the model is small: PAR=5 fits one 24 GB GPU)
 run() {  # run <dataset> <features> <tag> [extra train.py args...]
   local ds=$1 data=$2 tag=$3; shift 3
+  mkdir -p "$OUT/logs"
+  local n=0
   for s in $SEEDS; do
-    python scripts/train.py --data "$data" --dataset "$ds" --seed "$s" --tag "$tag" --out_dir "$OUT" $GPU_FLAGS "$@"
+    OMP_NUM_THREADS=${OMP_NUM_THREADS:-2} python scripts/train.py --data "$data" --dataset "$ds" --seed "$s" \
+      --tag "$tag" --out_dir "$OUT" $GPU_FLAGS "$@" > "$OUT/logs/${ds}_${tag}_seed$s.log" 2>&1 &
+    n=$((n + 1))
+    if [ $n -ge "$PAR" ]; then wait -n || true; n=$((n - 1)); fi
   done
+  wait || true
+  echo "done $ds $tag: $(ls -d $OUT/${ds}_${tag}_seed* 2>/dev/null | wc -l) runs"
 }
 
 UP="--sched cosine --warmup_epochs 2 --ema 0.99"          # optimisation: cosine + warm-up + EMA weights
