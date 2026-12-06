@@ -72,6 +72,7 @@ def load_frames(rec: dict, k: int):
     if rec.get("video"):
         import cv2
 
+        cv2.setNumThreads(1)   # OpenCV otherwise starts one thread per host core in every loader worker
         cap = cv2.VideoCapture(rec["video"])
         n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         frames = []
@@ -150,6 +151,17 @@ def main():
     out = {"dialogues": {}, "splits": defaultdict(list), "label_names": label_names, "dims": dims,
            "encoders": {**(base.get("encoders", {}) if base else {}), **vars(args)}}
 
+    def _shrink(im, short=224):
+        """CLIP's first step (bicubic resize of the shortest side to 224), done in the worker: MELD frames are
+        1280x720 and resizing them in the main process made extraction CPU-bound."""
+        from PIL import Image
+
+        w, h = im.size
+        if min(w, h) <= short:
+            return im
+        r = short / min(w, h)
+        return im.resize((max(short, round(w * r)), max(short, round(h * r))), Image.BICUBIC)
+
     class _Raw(torch.utils.data.Dataset):   # audio / frames of one dialogue, loaded in a worker
         def __init__(self, items):
             self.items = items
@@ -160,7 +172,7 @@ def main():
         def __getitem__(self, i):
             did, utts = self.items[i]
             waves = [load_audio(u["audio"]) for u in utts] if "a" in mods else None
-            frames = [load_frames(u, args.n_frames) for u in utts] if "v" in mods else None
+            frames = [[_shrink(im) for im in load_frames(u, args.n_frames)] for u in utts] if "v" in mods else None
             return did, utts, waves, frames
 
     loader = torch.utils.data.DataLoader(_Raw(list(dialogs.items())), batch_size=None, shuffle=False,
