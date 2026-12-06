@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import math
 import json
 import os
 import random
@@ -123,6 +125,18 @@ def main():
                     help="fraction of the train dialogues held out as valid (LOSO, or features without "
                          "a 'valid' split)")
     ap.add_argument("--grad_clip", type=float, default=0.0)
+    # ---- upgrade options (linh_dev); the defaults reproduce the paper setting ----
+    ap.add_argument("--sched", default="constant", choices=["constant", "cosine"],
+                    help="lr schedule of every branch optimizer (paper: constant)")
+    ap.add_argument("--warmup_epochs", type=float, default=0.0, help="linear warm-up (cosine schedule)")
+    ap.add_argument("--min_lr_ratio", type=float, default=0.05, help="cosine floor, as a fraction of lr")
+    ap.add_argument("--ema", type=float, default=0.0,
+                    help="> 0: evaluate / save an exponential moving average of the weights (e.g. 0.99); "
+                         "lowers the seed variance of a 5M model trained on ~100 dialogues")
+    ap.add_argument("--logit_adjust", type=float, default=0.0,
+                    help="> 0: logit-adjusted CE with tau = this value and the train label prior")
+    ap.add_argument("--kl_mode", default="mutual", choices=["mutual", "fused_teacher"],
+                    help="mutual = Eq. (18); fused_teacher = unimodal heads distil from the detached fused head")
     ap.add_argument("--select", default="wf1_loss", choices=["wf1_loss", "wf1"],
                     help="best epoch: wf1_loss = lowest valid loss (CE of the fused head) among the epochs whose "
                          "valid WF1 is within --wf1_tol of the best valid WF1 so far; wf1 = highest valid WF1")
@@ -184,11 +198,33 @@ def main():
         w = 1.0 / np.maximum(cnt, 1)
         w = np.sqrt(w) if args.class_weights == "sqrt_inv" else w
         class_w = torch.tensor(w / w.mean(), dtype=torch.float32, device=dev)
+    logit_adj = None
+    if args.logit_adjust > 0:
+        cnt = np.bincount([l for i in train_ids for l in data["dialogues"][i]["labels"] if l >= 0],
+                          minlength=cfg.n_classes).astype(np.float64)
+        prior = np.maximum(cnt, 1) / cnt.sum()
+        logit_adj = torch.tensor(args.logit_adjust * np.log(prior), dtype=torch.float32, device=dev)
     opt = MultiOptimizer(model, lr=tr["lr"], weight_decay=args.weight_decay, mode=args.optim_mode,
                          optimizer=args.optimizer)
     mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids), batch_size=tr["batch_size"],  # noqa: E731
                                     shuffle=sh, collate_fn=collate)
     train_dl, valid_dl, test_dl = mk(train_ids, True), mk(valid_ids, False), mk(test_ids, False)
+    scheds = []
+    if args.sched == "cosine":
+        total, warm = args.epochs * len(train_dl), int(args.warmup_epochs * len(train_dl))
+
+        def lr_lambda(step):
+            if step < warm:
+                return (step + 1) / max(1, warm)
+            t = (step - warm) / max(1, total - warm)
+            return args.min_lr_ratio + (1 - args.min_lr_ratio) * 0.5 * (1 + math.cos(math.pi * min(1.0, t)))
+        scheds = [torch.optim.lr_scheduler.LambdaLR(o, lr_lambda) for o in opt.opts.values()]
+    ema_model = None
+    if args.ema > 0:
+        ema_model = copy.deepcopy(model).eval()
+        for p in ema_model.parameters():
+            p.requires_grad_(False)
+    eval_model = ema_model if ema_model is not None else model
 
     name = "_".join(x for x in (args.dataset, args.tag, f"seed{args.seed}", time.strftime("%Y%m%d-%H%M%S")) if x)
     run = os.path.join(args.out_dir, name)
@@ -215,18 +251,27 @@ def main():
                                         kl_direction=args.kl_direction,
                                         detach_teacher=args.detach_teacher,
                                         label_smoothing=args.label_smoothing, class_weights=class_w,
-                                        tau_sq=args.tau_sq)
+                                        tau_sq=args.tau_sq, logit_adjust=logit_adj,
+                                        kl_mode=args.kl_mode)
             opt.zero_grad()
             loss.backward()
             if args.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
             gn = opt.grad_norms()
             opt.step()
+            for sc in scheds:
+                sc.step()
+            if ema_model is not None:
+                with torch.no_grad():
+                    for pe, pm in zip(ema_model.parameters(), model.parameters()):
+                        pe.mul_(args.ema).add_(pm.detach(), alpha=1 - args.ema)
+                    for be, bm in zip(ema_model.buffers(), model.buffers()):
+                        be.copy_(bm)
             lv = loss.item()
             tot += lv
             pbar.set_postfix(loss=f"{lv:.4f}")
-        va = evaluate(model, valid_dl, dev, data["label_names"], "valid") if valid_ids else None
-        te = evaluate(model, test_dl, dev, data["label_names"], "test")
+        va = evaluate(eval_model, valid_dl, dev, data["label_names"], "valid") if valid_ids else None
+        te = evaluate(eval_model, test_dl, dev, data["label_names"], "test")
         sel = va or te
         rec = {"epoch": ep, "loss": tot / len(train_dl), "grad_norm": gn, "time": time.time() - t0,
                "valid": {k: va[k] for k in ("wa", "ua", "wf1", "loss", "cm")} if va else None,
@@ -240,7 +285,7 @@ def main():
             if r:
                 tqdm.write(format_cm(r["cm"], data["label_names"], f"  ep {ep} {name}"))
         # keep every epoch that can still be selected (WF1 within tol of the best WF1 so far)
-        cand[ep] = (sel["wf1"], sel["loss"], {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+        cand[ep] = (sel["wf1"], sel["loss"], {k: v.detach().cpu().clone() for k, v in eval_model.state_dict().items()},
                     va, te)
         top = max(c[0] for c in cand.values())
         cand = {e: c for e, c in cand.items() if c[0] >= top - tol}

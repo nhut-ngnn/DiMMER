@@ -19,6 +19,8 @@ def dimmer_loss(
     tau_sq: bool = False,
     class_weights: torch.Tensor | None = None,
     label_smoothing: float = 0.0,
+    logit_adjust: torch.Tensor | None = None,
+    kl_mode: str = "mutual",
 ):
     """
     L = L_task + lambda1 * sum_m L_m^ce + lambda2 * sum_m L_m^cl    (Eq. 25)
@@ -36,6 +38,12 @@ def dimmer_loss(
       gradients both ways, so the fused head x is also pulled towards t / a / v
       (IEMOCAP, 8 paired seeds: valid higher in 7/8, test WF1 70.15 +- 0.41 vs 69.51 +- 1.05).
     tau_sq: multiply KL by tau^2 (Hinton scaling; not mentioned in the paper).
+    logit_adjust: (C,) tensor tau_la * log(prior) added to the logits inside the CE terms only (logit-adjusted
+      loss, Menon et al. 2021); inference uses the raw logits, which shifts decisions towards rare classes
+      (IEMOCAP happy, MELD fear / disgust).
+    kl_mode: 'mutual' (default, Eq. 18: every unimodal head vs. every other head, gradients both ways unless
+      detach_teacher); 'fused_teacher': each unimodal head only distils from the detached fused head, so a weak
+      branch (visual, ~35 WF1) can no longer pull the fused prediction towards it.
     """
     valid = mask.bool() & (labels >= 0)
     y = labels[valid]
@@ -43,7 +51,8 @@ def dimmer_loss(
     heads = uni + ("x",)
     z = {m: logits[m][valid] for m in heads}
 
-    ce = lambda z_: F.cross_entropy(z_, y, weight=class_weights, label_smoothing=label_smoothing)  # noqa: E731
+    la = 0.0 if logit_adjust is None else logit_adjust
+    ce = lambda z_: F.cross_entropy(z_ + la, y, weight=class_weights, label_smoothing=label_smoothing)  # noqa: E731
     l_task = ce(z["x"])                                                     # Eq. (17)
     l_ce = {m: ce(z[m]) for m in uni}                                       # Eq. (19)
 
@@ -61,7 +70,17 @@ def dimmer_loss(
         return v * (tau ** 2 if tau_sq else 1.0)
 
     # Eq. (22-24): mean over the other heads (= 1/3 sum with the three modalities)
-    l_cl = {m: sum(kl(m, k) for k in heads if k != m) / (len(heads) - 1) for m in uni}
+    if kl_mode == "mutual":
+        l_cl = {m: sum(kl(m, k) for k in heads if k != m) / (len(heads) - 1) for m in uni}
+    elif kl_mode == "fused_teacher":
+        lx = logp["x"].detach()
+        l_cl = {}
+        for m in uni:
+            ls = logp[m]
+            v = (lx.exp() * (lx - ls)).sum(-1).mean()       # KL(P_x || P_m), teacher = fused head
+            l_cl[m] = v * (tau ** 2 if tau_sq else 1.0)
+    else:
+        raise ValueError(kl_mode)
 
     lam1, lam2 = lambdas
     total = l_task + lam1 * sum(l_ce.values()) + lam2 * sum(l_cl.values())
