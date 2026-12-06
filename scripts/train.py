@@ -99,6 +99,9 @@ def main():
     ap.add_argument("--no_speaker", action="store_true", help="ablation: no speaker embedding")
     ap.add_argument("--modalities", default="t,a,v",
                     help="modalities whose branches are built (ablation), e.g. 't', 'a,v', 't,a,v'")
+    ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
+                    help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
+                         "gated_moe = gated + gate over the logits of the fused and unimodal heads")
     ap.add_argument("--modality_dropout", type=float, default=0.0,
                     help="training: per dialogue, probability of zeroing the input of one random modality")
     ap.add_argument("--input_dropout", type=float, default=0.3, help="dropout on the input features")
@@ -192,7 +195,7 @@ def main():
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"],
                 d_visual=data["dims"]["visual"], d_model=args.d_model, d_ffn=args.d_model,
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
-                n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout,
+                n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
                 use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,

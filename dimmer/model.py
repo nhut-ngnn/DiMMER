@@ -45,6 +45,14 @@ class DiMMERConfig:
     bidirectional: bool = True     # backward scan of the Bi-SSM (False: forward / causal scan only)
     use_ffn: bool = True           # ConvFFN sub-block of the LRBM (Eq. 11-12)
     use_mcaf: bool = True          # MCAF fusion (Eq. 13-14); False: O_m = H_m, O_x = sum of H_m
+    # how O_x is formed from the O_m (branch linh_dev):
+    #   'sum'       Eq. (15), the paper: O_x = sum_m O_m
+    #   'gated'     per-utterance modality gate: O_x = M * sum_m g_m O_m, g = softmax(gate([O_t; O_a; O_v]))
+    #   'gated_moe' 'gated' + a second per-utterance gate over the logits of the four heads (x, t, a, v):
+    #               z_x = sum_k b_k z_k, so the output can fall back on the best single modality per utterance
+    # The last gate layers start at zero: 'gated' starts exactly as 'sum'; 'gated_moe' starts as the mean of the heads.
+    fusion: str = "sum"
+    gate_hidden: int = 256
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
@@ -101,6 +109,19 @@ class DiMMER(nn.Module):
         # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
                                   for m in self.mods + ("x",)})
+        assert cfg.fusion in ("sum", "gated", "gated_moe"), cfg.fusion
+        if cfg.fusion != "sum":
+            M = len(self.mods)
+
+            def gate(n_out):
+                g = nn.Sequential(nn.LayerNorm(M * d), nn.Linear(M * d, cfg.gate_hidden), nn.GELU(),
+                                  nn.Dropout(cfg.dropout), nn.Linear(cfg.gate_hidden, n_out))
+                nn.init.zeros_(g[-1].weight)
+                nn.init.zeros_(g[-1].bias)
+                return g
+
+            self.gate = gate(M)
+            self.moe_gate = gate(M + 1) if cfg.fusion == "gated_moe" else None
 
     # ------------------------------------------------------------------ #
     def forward(self, feats: dict, speakers: torch.Tensor, mask: torch.Tensor,
@@ -142,10 +163,22 @@ class DiMMER(nn.Module):
             O, H_F = self.mcaf(H, mask)
         else:
             O, H_F = dict(H), None
-        O["x"] = sum(O[m] for m in self.mods)                            # Eq. (15)
+        gates = {}
+        if self.cfg.fusion == "sum":
+            O["x"] = sum(O[m] for m in self.mods)                        # Eq. (15)
+        else:
+            cat = torch.cat([O[m] for m in self.mods], -1)               # (B, L, M*d)
+            g = self.gate(cat).softmax(-1)                               # (B, L, M) modality weights
+            O["x"] = len(self.mods) * sum(g[..., i:i + 1] * O[m] for i, m in enumerate(self.mods))
+            gates["modality"] = g
         logits = {m: self.cls[m](O[m]) for m in self.mods + ("x",)}
+        if self.cfg.fusion == "gated_moe":
+            b = self.moe_gate(cat).softmax(-1)                           # (B, L, M+1) weights of heads x, t, a, v
+            heads = ("x",) + self.mods
+            logits["x"] = sum(b[..., i:i + 1] * logits[h] for i, h in enumerate(heads))
+            gates["heads"] = b
         if return_features:
-            return logits, {"H": H, "H_F": H_F, "O": O}
+            return logits, {"H": H, "H_F": H_F, "O": O, "gates": gates}
         return logits
 
     # ------------------------------------------------------------------ #
