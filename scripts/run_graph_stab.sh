@@ -12,7 +12,7 @@ train() {  # data tag extra-args...
   for s in $SEEDS; do
     ls "$OUT"/iemocap_${tag}_seed${s}_*/summary.json >/dev/null 2>&1 && continue
     OMP_NUM_THREADS=2 python scripts/train.py --data $data --dataset iemocap --seed $s --tag $tag --out_dir $OUT \
-      --graph pre --graph_speaker "$@" > $OUT/logs/iemocap_${tag}_seed$s.log 2>&1 &
+      --graph pre --graph_speaker --no_last_ckpt "$@" > $OUT/logs/iemocap_${tag}_seed$s.log 2>&1 &
   done
   wait
   echo "TRAIN_DONE $tag"
