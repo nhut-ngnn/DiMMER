@@ -183,6 +183,30 @@ def test_graph_modes():
     assert not torch.allclose(o1[0][0, 8], o2[0][0, 8])
 
 
+def test_regularizers():
+    """SupCon: perfectly clustered states score lower than shuffled ones; OGM slows only the dominant branch;
+    SAM returns the weights to where they were."""
+    from dimmer.regularizers import SAM, ogm_coefficients, rdrop_kl, supcon
+    y = torch.tensor([[0, 0, 1, 1, 2, 2]])
+    mask = torch.ones(1, 6, dtype=torch.bool)
+    good = torch.nn.functional.one_hot(y, 3).float() * 5 + 0.01 * torch.randn(1, 6, 3)
+    bad = torch.randn(1, 6, 3)
+    assert supcon(good, y, mask) < supcon(bad, y, mask)
+    z = torch.zeros(1, 6, 3)
+    strong = torch.nn.functional.one_hot(y, 3).float() * 10
+    k = ogm_coefficients({"t": strong, "a": z, "v": z}, y, mask, ("t", "a", "v"), alpha=0.5)
+    assert k["t"] < 1.0 and k["a"] == 1.0 and k["v"] == 1.0
+    assert rdrop_kl(strong, strong, y, mask).abs() < 1e-6
+    lin = torch.nn.Linear(3, 3)
+    w0 = lin.weight.detach().clone()
+    sam = SAM(lin.parameters(), rho=0.1)
+    lin(torch.randn(4, 3)).pow(2).sum().backward()
+    sam.first_step()
+    assert not torch.allclose(lin.weight, w0)
+    sam.second_step()
+    assert torch.allclose(lin.weight, w0)
+
+
 def test_overfit_tiny():
     torch.manual_seed(1)
     cfg = small_cfg(dropout=0.0)

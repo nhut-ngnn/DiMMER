@@ -31,6 +31,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from dimmer import PRESETS, DiMMER, DiMMERConfig, MultiOptimizer, dimmer_loss  # noqa: E402
+from dimmer.regularizers import SAM, ogm_apply, ogm_coefficients, rdrop_kl, supcon  # noqa: E402
 from dimmer.data import DialogueDataset, collate, load_features, loso_ids, split_ids  # noqa: E402
 
 
@@ -145,6 +146,13 @@ def main():
                          "lowers the seed variance of a 5M model trained on ~100 dialogues")
     ap.add_argument("--logit_adjust", type=float, default=0.0,
                     help="> 0: logit-adjusted CE with tau = this value and the train label prior")
+    ap.add_argument("--ogm", type=float, default=0.0,
+                    help="> 0: OGM-GE gradient modulation of the modality branches with this alpha (e.g. 0.5)")
+    ap.add_argument("--ogm_no_noise", action="store_true", help="OGM without the GE noise term")
+    ap.add_argument("--rdrop", type=float, default=0.0, help="> 0: R-Drop weight (two dropout passes, symmetric KL)")
+    ap.add_argument("--supcon", type=float, default=0.0, help="> 0: weight of a supervised contrastive loss on O_x")
+    ap.add_argument("--supcon_tau", type=float, default=0.1)
+    ap.add_argument("--sam", type=float, default=0.0, help="> 0: sharpness-aware minimisation with this rho")
     ap.add_argument("--resume", default=None,
                     help="run directory with last.pt: continue training from its last finished epoch up to "
                          "--epochs (give a larger --epochs to train longer); the model / data arguments are "
@@ -294,6 +302,28 @@ def main():
             print(f"note: the cosine schedule was laid out for {ck['total_epochs']} epochs and now spans "
                   f"{args.epochs}: the lr jumps to the new curve")
     tol = args.wf1_tol if args.select == "wf1_loss" else 0.0
+
+    def one_pass(b):
+        need_h = args.supcon > 0
+        out = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"], return_features=need_h)
+        logits, aux = out if need_h else (out, None)
+        loss, _ = dimmer_loss(logits, b["labels"], b["mask"], tau=tr["tau"], lambdas=tr["lambdas"],
+                              kl_direction=args.kl_direction, detach_teacher=args.detach_teacher,
+                              label_smoothing=args.label_smoothing, class_weights=class_w,
+                              tau_sq=args.tau_sq, logit_adjust=logit_adj, kl_mode=args.kl_mode)
+        if need_h:
+            loss = loss + args.supcon * supcon(aux["O"]["x"], b["labels"], b["mask"], args.supcon_tau)
+        return loss, logits
+
+    def step_loss(b):
+        loss, logits = one_pass(b)
+        if args.rdrop > 0:
+            loss2, logits2 = one_pass(b)
+            loss = 0.5 * (loss + loss2) + args.rdrop * rdrop_kl(logits["x"], logits2["x"], b["labels"], b["mask"])
+        return loss, logits
+
+    branch_groups = model.branch_parameters()
+    sam = SAM(model.parameters(), args.sam) if args.sam > 0 else None
     ep_bar = tqdm(range(start_ep, args.epochs + 1), desc="epochs", unit="ep", dynamic_ncols=True)
     for ep in ep_bar:
         model.train()
@@ -301,15 +331,17 @@ def main():
         pbar = tqdm(train_dl, desc=f"train ep {ep}", leave=False, dynamic_ncols=True)
         for b in pbar:
             b = to_dev(b, dev)
-            logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
-            loss, parts = dimmer_loss(logits, b["labels"], b["mask"], tau=tr["tau"], lambdas=tr["lambdas"],
-                                        kl_direction=args.kl_direction,
-                                        detach_teacher=args.detach_teacher,
-                                        label_smoothing=args.label_smoothing, class_weights=class_w,
-                                        tau_sq=args.tau_sq, logit_adjust=logit_adj,
-                                        kl_mode=args.kl_mode)
             opt.zero_grad()
+            loss, logits = step_loss(b)
             loss.backward()
+            if sam is not None:     # gradient at w + e, applied to w
+                sam.first_step()
+                opt.zero_grad()
+                step_loss(b)[0].backward()
+                sam.second_step()
+            if args.ogm > 0:
+                ogm_apply(branch_groups, ogm_coefficients(logits, b["labels"], b["mask"], model.mods, args.ogm),
+                          noise=not args.ogm_no_noise)
             if args.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
             gn = opt.grad_norms()
