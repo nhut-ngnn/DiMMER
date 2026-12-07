@@ -66,7 +66,8 @@ def seq_first_batch(dias, dev):
 
 
 def build(name, dims, n_classes, train_labels, dev):
-    """Returns (model, loss_fn(batch) -> loss, predict_fn(batch) -> pred tensor, batch_fn(dias) -> batch)."""
+    """Returns (model, loss_fn(batch) -> loss, score_fn(batch) -> (N, C) class scores (logits or log-probabilities),
+    batch_fn(dias) -> batch, gold_fn(batch) -> labels)."""
     if name == "corect":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "corect"))
         import corect
@@ -91,7 +92,9 @@ def build(name, dims, n_classes, train_labels, dev):
             b = corect.Dataset(samples, args)[0]
             return {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in b.items()}
 
-        return model, (lambda b: model.get_loss(b)), (lambda b: model(b)), batch_fn, (lambda b: b["label_tensor"])
+        return (model, (lambda b: model.get_loss(b)),
+                (lambda b: model.clf.get_prob(model.represent(b), b["text_len_tensor"])),   # log-probabilities
+                batch_fn, (lambda b: b["label_tensor"]))
 
     if name == "m3net":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "m3net"))
@@ -116,7 +119,7 @@ def build(name, dims, n_classes, train_labels, dev):
             t = b["text"]
             return model([t, t, t, t], b["qmask"], b["umask"], b["lens"], b["audio"], b["visual"], b.get("epoch", 0))[0]
 
-        return (model, (lambda b: nll(fwd(b), b["labels"])), (lambda b: fwd(b).argmax(1)),
+        return (model, (lambda b: nll(fwd(b), b["labels"])), fwd,
                 (lambda dias: seq_first_batch(dias, dev)), (lambda b: b["labels"]))
 
     if name == "digemo":
@@ -140,7 +143,7 @@ def build(name, dims, n_classes, train_labels, dev):
             l_kl = sum(F.kl_div(F.log_softmax(z / T, -1), p_teacher, reduction="batchmean") for z in (t, v, au))
             return gam[0] * l_fused + gam[1] * l_uni + gam[2] * l_kl
 
-        return (model, loss, (lambda b: fwd(b)[0].argmax(-1)), (lambda dias: seq_first_batch(dias, dev)),
+        return (model, loss, (lambda b: fwd(b)[0]), (lambda dias: seq_first_batch(dias, dev)),
                 (lambda b: b["labels"]))
     raise ValueError(name)
 
@@ -174,7 +177,7 @@ def main():
         assert min(D[i]["labels"]) >= 0, "unlabelled context utterances are not supported by the baselines"
     n_classes = len(data["label_names"])
     train_labels = np.array([l for i in tr_ids for l in D[i]["labels"]])
-    model, loss_fn, pred_fn, batch_fn, gold_fn = build(args.model, data["dims"], n_classes, train_labels, dev)
+    model, loss_fn, score_fn, batch_fn, gold_fn = build(args.model, data["dims"], n_classes, train_labels, dev)
 
     opt = torch.optim.Adam(model.parameters(), lr=hp["lr"], weight_decay=hp["wd"])
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, "min") if args.model == "corect" else None
@@ -186,10 +189,11 @@ def main():
     @torch.no_grad()
     def evaluate(split):
         model.eval()
-        ys, ps, tot = [], [], 0.0
+        ys, ss, tot = [], [], 0.0
         for b in eval_batches[split]:
-            ys.append(gold_fn(b).cpu()); ps.append(pred_fn(b).cpu()); tot += float(loss_fn(b))
-        return metrics(torch.cat(ys).numpy(), torch.cat(ps).numpy()), tot
+            ys.append(gold_fn(b).cpu()); ss.append(score_fn(b).float().softmax(-1).cpu()); tot += float(loss_fn(b))
+        y, prob = torch.cat(ys).numpy(), torch.cat(ss).numpy()
+        return metrics(y, prob.argmax(1)), tot, y, prob
 
     name = "_".join(x for x in (args.dataset, args.tag, f"seed{args.seed}", time.strftime("%Y%m%d-%H%M%S")) if x)
     run = os.path.join(args.out_dir, name)
@@ -210,13 +214,14 @@ def main():
             l.backward()
             opt.step()
             tl += float(l)
-        va, va_loss = evaluate("valid")
-        te, _ = evaluate("test")
+        va, va_loss, va_y, va_p = evaluate("valid")
+        te, _, te_y, te_p = evaluate("test")
         if sched is not None:
             sched.step(va_loss)
         log.append({"epoch": ep, "train_loss": tl, "valid": va, "test": te})
         if best is None or va["wf1"] > best["valid"]["wf1"]:
             best = {"epoch": ep, "valid": va, "test": te}
+            np.savez(f"{run}/best_probs.npz", test_y=te_y, test_probs=te_p, valid_y=va_y, valid_probs=va_p)
         print(f"ep {ep:3d} | loss {tl:8.3f} | valid WF1 {va['wf1']:.2f} | test WF1 {te['wf1']:.2f} "
               f"| best ep {best['epoch']} test WF1 {best['test']['wf1']:.2f}", flush=True)
     json.dump(log, open(f"{run}/log.json", "w"))
