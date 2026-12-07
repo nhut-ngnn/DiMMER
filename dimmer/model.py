@@ -10,6 +10,7 @@ from torch.utils.checkpoint import checkpoint
 
 from .graph import MultimodalGraph
 from .crf import SpeakerCRF
+from .views import MultiViewText
 from .modules import LRBM, MCAF, Classifier, SinusoidalPE
 
 MODALITIES = ("t", "a", "v")
@@ -64,6 +65,8 @@ class DiMMERConfig:
     graph_speaker: bool = False
     graph_dropout: float | None = None   # None -> dropout
     graph_edge_drop: float = 0.0         # DropEdge probability (training only)
+    text_views: int = 1                  # > 1: text = V concatenated encoder views, gated mix (dimmer/views.py)
+    view_drop: float = 0.0               # training: probability of dropping each text view
     crf: bool = False                    # speaker-aware linear-chain CRF on the fused head (dimmer/crf.py)
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
@@ -94,13 +97,16 @@ class DiMMER(nn.Module):
         assert self.mods, cfg.modalities
 
         # Eq. (1): dimensionality alignment
+        views = cfg.text_views > 1 and "t" in self.mods
+        direct = tuple(m for m in self.mods if not (views and m == "t"))
         self.in_norm = nn.ModuleDict({
-            m: nn.LayerNorm(in_dims[m]) if cfg.input_norm else nn.Identity() for m in self.mods
+            m: nn.LayerNorm(in_dims[m]) if cfg.input_norm else nn.Identity() for m in direct
         })
         self.proj = nn.ModuleDict({
             m: nn.Conv1d(in_dims[m], d, cfg.proj_kernel, padding=cfg.proj_kernel // 2)
-            for m in self.mods
+            for m in direct
         })
+        self.text_views = MultiViewText(cfg.d_text, cfg.text_views, d, cfg.view_drop) if views else None
         # Eq. (2)-(4): positional + speaker embeddings (shared across modalities)
         self.pe = SinusoidalPE(d, cfg.max_len)
         if cfg.use_speaker:
@@ -165,10 +171,13 @@ class DiMMER(nn.Module):
             which = torch.randint(len(self.mods), (B,), device=mask.device)
             keep = {m: (~(drop & (which == i))).float().view(B, 1, 1) for i, m in enumerate(self.mods)}
 
-        H = {}
+        H, gates = {}, {}
         for m in self.mods:
-            x = F.dropout(self.in_norm[m](feats[m] * keep[m]), self.cfg.input_dropout, self.training)
-            u = self.proj[m](x.transpose(1, 2)).transpose(1, 2)              # U_m
+            if m == "t" and self.text_views is not None:
+                u, gates["text_views"] = self.text_views(feats[m] * keep[m], self.cfg.input_dropout)
+            else:
+                x = F.dropout(self.in_norm[m](feats[m] * keep[m]), self.cfg.input_dropout, self.training)
+                u = self.proj[m](x.transpose(1, 2)).transpose(1, 2)          # U_m
             u = (u + pos_spk) * mask.unsqueeze(-1)                       # Û_m, Eq. (5)
             for layer in self.lrbm[m]:
                 if self.cfg.grad_ckpt and self.training and torch.is_grad_enabled():
@@ -186,7 +195,6 @@ class DiMMER(nn.Module):
             O, H_F = self.mcaf(H, mask)
         else:
             O, H_F = dict(H), None
-        gates = {}
         if self.cfg.fusion == "sum":
             O["x"] = sum(O[m] for m in self.mods)                        # Eq. (15)
         else:
@@ -217,6 +225,8 @@ class DiMMER(nn.Module):
             parts = name.split(".")
             if parts[0] in ("in_norm", "proj", "lrbm", "cls") and parts[1] in self.mods:
                 groups[parts[1]].append(p)
+            elif parts[0] == "text_views":
+                groups["t"].append(p)
             elif parts[0] == "crf":
                 groups.setdefault("crf", []).append(p)
             else:  # mcaf.*, cls.x.*, spk.*

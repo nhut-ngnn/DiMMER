@@ -22,7 +22,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", required=True)
     ap.add_argument("--text", required=True, help="pattern with {k}")
-    ap.add_argument("--audio", required=True, help="pattern with {k}")
+    ap.add_argument("--audio", default=None, help="pattern with {k}; omitted: audio kept from --full")
     ap.add_argument("--out", required=True)
     ap.add_argument("--test_session", type=int, default=5)
     args = ap.parse_args()
@@ -30,12 +30,15 @@ def main():
     folds = sorted({session_of(d) for d in data["dialogues"]} - {args.test_session})
     for k in folds:
         T = pickle.load(open(args.text.format(k=k), "rb"))["dialogues"]
-        A = pickle.load(open(args.audio.format(k=k), "rb"))["dialogues"]
+        A = pickle.load(open(args.audio.format(k=k), "rb"))["dialogues"] if args.audio else None
         n = 0
         for did, x in data["dialogues"].items():
             if session_of(did) == k:
-                assert T[did]["utt_ids"] == x["utt_ids"] == A[did]["utt_ids"]
-                x["text"], x["audio"] = T[did]["text"], A[did]["audio"]
+                assert T[did]["utt_ids"] == x["utt_ids"]
+                x["text"] = T[did]["text"]
+                if A is not None:
+                    assert A[did]["utt_ids"] == x["utt_ids"]
+                    x["audio"] = A[did]["audio"]
                 n += 1
         print(f"session {k}: {n} dialogues from the fold-{k} encoders")
     data["encoders"] = {**data.get("encoders", {}), "crossfit": vars(args)}

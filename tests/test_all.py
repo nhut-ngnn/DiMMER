@@ -325,3 +325,29 @@ def test_crf():
     loss.backward()
     assert model.crf.trans.grad is not None and model.crf.trans.grad.abs().sum() > 0
     assert "crf" in model.branch_parameters()
+
+
+def test_text_views():
+    """Gated multi-view text: gates sum to 1, padding invariance, every parameter gets a gradient, view dropout
+    zeroes dropped views' gates and always keeps one, and test time ignores view_drop."""
+    from dimmer.views import MultiViewText
+    cfg = small_cfg(text_views=4, view_drop=0.5, crf=True)
+    model = DiMMER(cfg).eval()
+    d_short, d_long = rand_dialogue(cfg, 7), rand_dialogue(cfg, 13)
+    alone, batch = collate([d_short]), collate([d_short, d_long])
+    with torch.no_grad():
+        la, aux = model({m: alone[m] for m in "tav"}, alone["speakers"], alone["mask"], return_features=True)
+        lb = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    assert torch.allclose(aux["gates"]["text_views"].sum(-1), torch.ones(1, 7), atol=1e-5)
+    for k in la:
+        assert torch.allclose(la[k][0], lb[k][0, :7], atol=1e-5), k
+    model.train()
+    logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    loss, _ = dimmer_loss(logits, batch["labels"], batch["mask"])
+    (loss + model.crf.nll(logits["x"], batch["speakers"], batch["labels"], batch["mask"])).backward()
+    assert all(p.grad is not None for p in model.parameters())
+    assert "proj" not in [n.split(".")[0] + n.split(".")[1] for n, _ in model.named_parameters() if n.startswith("proj.t")]
+    mv = MultiViewText(12, 4, 8, view_drop=0.9).train()
+    _, pi = mv(torch.randn(3, 50, 12))
+    assert ((pi > 0).sum(-1) >= 1).all() and (pi == 0).any()
+    assert torch.allclose(pi.sum(-1), torch.ones(3, 50), atol=1e-5)

@@ -111,6 +111,9 @@ def main():
     ap.add_argument("--graph_edge_drop", type=float, default=0.0, help="DropEdge probability in the graph")
     ap.add_argument("--crf", type=float, default=0.0,
                     help="> 0: weight of the speaker-aware CRF loss (dimmer/crf.py); prediction = CRF marginals")
+    ap.add_argument("--text_views", type=int, default=1,
+                    help="> 1: the text features are this many concatenated encoders, mixed by a gate (dimmer/views.py)")
+    ap.add_argument("--view_drop", type=float, default=0.0, help="training: drop each text view with this prob.")
     ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
@@ -217,7 +220,7 @@ def main():
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 graph=args.graph, graph_wp=args.graph_wp, graph_wf=args.graph_wf, graph_speaker=args.graph_speaker,
-                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0,
+                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0, text_views=args.text_views, view_drop=args.view_drop,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
                 use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,
