@@ -1,0 +1,21 @@
+{
+  "args": {
+    "model": "m3net",
+    "data": "feats/iemocap_cf_aft.pkl",
+    "dataset": "iemocap",
+    "seed": 2,
+    "tag": "blp6_m3net_cf_aft",
+    "out_dir": "runs/upgrade",
+    "epochs": 0,
+    "loso_session": 5,
+    "valid_ratio": 0.1,
+    "split_seed": 0
+  },
+  "hp": {
+    "lr": 0.0001,
+    "wd": 3e-05,
+    "batch": 16,
+    "epochs": 100
+  },
+  "n_params": 6376304
+}

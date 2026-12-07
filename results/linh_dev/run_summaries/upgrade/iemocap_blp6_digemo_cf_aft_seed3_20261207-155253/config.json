@@ -1,0 +1,21 @@
+{
+  "args": {
+    "model": "digemo",
+    "data": "feats/iemocap_cf_aft.pkl",
+    "dataset": "iemocap",
+    "seed": 3,
+    "tag": "blp6_digemo_cf_aft",
+    "out_dir": "runs/upgrade",
+    "epochs": 0,
+    "loso_session": 5,
+    "valid_ratio": 0.1,
+    "split_seed": 0
+  },
+  "hp": {
+    "lr": 2e-05,
+    "wd": 0.0001,
+    "batch": 16,
+    "epochs": 200
+  },
+  "n_params": 19984155
+}

@@ -44,8 +44,19 @@ def metrics(y, p):
             "wf1": 100 * f1_score(y, p, average="weighted")}
 
 
-def seq_first_batch(dias, dev):
-    """Padded (L, B, D) tensors, qmask (L, B, 2), umask (B, L), lengths, flat labels (dialogue order)."""
+def local_speakers(spk, n_max):
+    """Speaker ids renumbered inside the dialogue by first appearance (MELD ids are global), capped at n_max - 1.
+    IEMOCAP (n_max 2): ids kept as they are (0 / 1), exactly as in the earlier baseline runs."""
+    if n_max == 2:
+        return [min(max(x, 0), 1) for x in spk]
+    first = {}
+    for x in spk:
+        first.setdefault(x, len(first))
+    return [min(first[x], n_max - 1) for x in spk]
+
+
+def seq_first_batch(dias, dev, n_spk=2):
+    """Padded (L, B, D) tensors, qmask (L, B, n_spk), umask (B, L), lengths, flat labels (dialogue order)."""
     lens = [len(d["labels"]) for d in dias]
     L, B = max(lens), len(dias)
     out = {}
@@ -55,10 +66,10 @@ def seq_first_batch(dias, dev):
         for i, d in enumerate(dias):
             x[: lens[i], i] = torch.as_tensor(np.asarray(d[k]), dtype=torch.float32)
         out[k] = x.to(dev)
-    q = torch.zeros(L, B, 2)
+    q = torch.zeros(L, B, n_spk)
     um = torch.zeros(B, L)
     for i, d in enumerate(dias):
-        q[torch.arange(lens[i]), i, torch.as_tensor(d["speakers"]).clamp(max=1)] = 1
+        q[torch.arange(lens[i]), i, torch.as_tensor(local_speakers(d["speakers"], n_spk))] = 1
         um[i, : lens[i]] = 1
     out.update(qmask=q.to(dev), umask=um.to(dev), lens=lens,
                labels=torch.as_tensor([l for d in dias for l in d["labels"]], dtype=torch.long, device=dev))
@@ -71,8 +82,9 @@ def build(name, dims, n_classes, train_labels, dev):
     if name == "corect":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "corect"))
         import corect
-        assert n_classes in (4, 6), "CORECT's label tables: iemocap_4 (4 classes), iemocap (6)"
-        ds = "iemocap_4" if n_classes == 4 else "iemocap"
+        assert n_classes in (4, 6, 7), "CORECT's label tables: iemocap_4 (4 classes), iemocap (6), meld (7)"
+        ds = {4: "iemocap_4", 6: "iemocap", 7: "meld"}[n_classes]
+        n_spk = 9 if ds == "meld" else 2
         ck_args = dict(dataset=ds, device=str(dev), wp=11, wf=5, hidden_size=100, rnn="transformer",
                        class_weight=False, modalities="atv", gcn_conv="rgcn", encoder_nlayers=2,
                        graph_transformer_nheads=7, use_highway=False, edge_type="temp_multi", use_speaker=True,
@@ -87,7 +99,8 @@ def build(name, dims, n_classes, train_labels, dev):
         def batch_fn(dias):
             samples = [{"text": list(np.asarray(d["text"])), "audio": list(np.asarray(d["audio"])),
                         "visual": list(np.asarray(d["visual"])), "labels": list(d["labels"]), "sentence": [],
-                        "speakers": [[1, 0] if s == 0 else [0, 1] for s in d["speakers"]]} for d in dias]
+                        "speakers": [np.eye(n_spk, dtype=int)[s].tolist()
+                                     for s in local_speakers(d["speakers"], n_spk)]} for d in dias]
             args.batch_size = len(samples)
             b = corect.Dataset(samples, args)[0]
             return {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in b.items()}
@@ -99,7 +112,12 @@ def build(name, dims, n_classes, train_labels, dev):
     if name == "m3net":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "m3net"))
         from model import Model
-        model = Model("GRU", dims["text"], 512, 150, 100, 100, 100, 512, n_speakers=2, max_seq_len=200,
+        meld = n_classes == 7
+        n_spk = 9 if meld else 2
+        # M3NET takes 4 text views (RoBERTa layers), batch-normalises each and averages them. Multi-view text
+        # (4 encoders concatenated, 4 x 1024 by concat_text.py) -> the 4 encoders are its 4 views.
+        views = dims["text"] == 4 * 1024
+        model = Model("GRU", 1024 if views else dims["text"], 512, 150, 100, 100, 100, 512, n_speakers=n_spk, max_seq_len=200,
                       window_past=10, window_future=10, n_classes=n_classes, listener_state=False,
                       context_attention="general", dropout=0.5, nodal_attention=True, no_cuda=dev.type != "cuda",
                       graph_type="hyper", use_topic=False, alpha=0.2, multiheads=6, graph_construct="direct",
@@ -112,15 +130,18 @@ def build(name, dims, n_classes, train_labels, dev):
         gm = model.graph_model
         gm.hyperedge_weight = torch.nn.Parameter(torch.ones(4000, device=dev))
         gm.EW_weight = torch.nn.Parameter(torch.ones(24000, device=dev))
+        # inverse-frequency class weights on IEMOCAP as in M3NET's IEMOCAP run; none on MELD (its fear / disgust
+        # weights would be ~40x neutral, which wrecks WF1)
         freq = np.bincount(train_labels, minlength=n_classes) / len(train_labels)
-        nll = torch.nn.NLLLoss(weight=torch.tensor(1.0 / freq, dtype=torch.float32, device=dev))
+        nll = torch.nn.NLLLoss(weight=None if meld else torch.tensor(1.0 / freq, dtype=torch.float32, device=dev))
 
         def fwd(b):   # M3NET takes 4 RoBERTa layers and averages them: one text feature -> the same 4 times
             t = b["text"]
-            return model([t, t, t, t], b["qmask"], b["umask"], b["lens"], b["audio"], b["visual"], b.get("epoch", 0))[0]
+            ts = list(t.chunk(4, -1)) if views else [t, t, t, t]
+            return model(ts, b["qmask"], b["umask"], b["lens"], b["audio"], b["visual"], b.get("epoch", 0))[0]
 
         return (model, (lambda b: nll(fwd(b), b["labels"])), fwd,
-                (lambda dias: seq_first_batch(dias, dev)), (lambda b: b["labels"]))
+                (lambda dias: seq_first_batch(dias, dev, n_spk)), (lambda b: b["labels"]))
 
     if name == "digemo":
         sys.path.insert(0, os.path.join(ROOT, "baselines", "digemo"))
@@ -143,7 +164,7 @@ def build(name, dims, n_classes, train_labels, dev):
             l_kl = sum(F.kl_div(F.log_softmax(z / T, -1), p_teacher, reduction="batchmean") for z in (t, v, au))
             return gam[0] * l_fused + gam[1] * l_uni + gam[2] * l_kl
 
-        return (model, loss, (lambda b: fwd(b)[0]), (lambda dias: seq_first_batch(dias, dev)),
+        return (model, loss, (lambda b: fwd(b)[0]), (lambda dias: seq_first_batch(dias, dev, model.n_speakers)),
                 (lambda b: b["labels"]))
     raise ValueError(name)
 
