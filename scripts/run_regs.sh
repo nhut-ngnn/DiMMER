@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OGM-GE / R-Drop / SupCon / SAM (dimmer/regularizers.py), 5 seeds each.
 #   bash scripts/run_regs.sh iemocap   # on top of DiMMER + speaker-split graph, cross-fitted features, 4 and 6 class
+#   bash scripts/run_regs.sh iemocap combo   # combinations of the ones that helped
 #   bash scripts/run_regs.sh meld      # on top of the MELD base setting
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -19,6 +20,8 @@ train() {  # dataset data tag extra-args...
 }
 VARIANTS=("ogm03:--ogm 0.3" "ogm08:--ogm 0.8" "rd1:--rdrop 1" "rd3:--rdrop 3" "sc01:--supcon 0.1" "sc03:--supcon 0.3"
           "sam05:--sam 0.05")
+[ "${2:-}" = combo ] && VARIANTS=("sc01sam:--supcon 0.1 --sam 0.05" "sc03sam:--supcon 0.3 --sam 0.05"
+                                  "sc03ed25:--supcon 0.3 --graph_edge_drop 0.25" "sc03rd1:--supcon 0.3 --rdrop 1")
 for v in "${VARIANTS[@]}"; do
   name=${v%%:*}; extra=${v#*:}
   if [ "$1" = iemocap ]; then
@@ -29,4 +32,4 @@ for v in "${VARIANTS[@]}"; do
   fi
 done
 python scripts/summarize_runs.py $OUT | grep -E "config|graph_prespk|meld:base"
-echo "REGS_DONE $1"
+echo "REGS_DONE $1 ${2:-}"
