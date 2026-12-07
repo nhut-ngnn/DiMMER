@@ -103,6 +103,12 @@ def build(name, dims, n_classes, train_labels, dev):
                       use_GCN=False, use_residue=False, D_m_v=dims["visual"], D_m_a=dims["audio"], modals="avl",
                       att_type="concat_DHT", av_using_lstm=False, Deep_GCN_nlayers=4, dataset="IEMOCAP",
                       use_speaker=True, use_modal=False, norm="BN", num_L=3, num_K=4).to(dev)
+        # M3NET's per-index hyperedge / incidence weight tables have fixed sizes (1000 / 5200, all ones at init) that a
+        # batch of 16 long dialogues overflows (IEMOCAP 6-class: index out of bounds); larger tables, same init -> the
+        # same model on every batch that fits the original sizes.
+        gm = model.graph_model
+        gm.hyperedge_weight = torch.nn.Parameter(torch.ones(4000, device=dev))
+        gm.EW_weight = torch.nn.Parameter(torch.ones(24000, device=dev))
         freq = np.bincount(train_labels, minlength=n_classes) / len(train_labels)
         nll = torch.nn.NLLLoss(weight=torch.tensor(1.0 / freq, dtype=torch.float32, device=dev))
 
