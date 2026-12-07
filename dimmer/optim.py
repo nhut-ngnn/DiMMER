@@ -13,7 +13,8 @@ class MultiOptimizer:
         lrs = lrs or {}
         groups = model.branch_parameters()
         if mode == "hybrid":
-            groups = {"uni": groups["t"] + groups["a"] + groups["v"], "fusion": groups["fusion"]}
+            groups = {"uni": groups["t"] + groups["a"] + groups["v"], "fusion": groups["fusion"],
+                      **({"crf": groups["crf"]} if "crf" in groups else {})}
         elif mode == "shared":
             groups = {"all": [p for g in groups.values() for p in g]}
         self.groups = {g: ps for g, ps in groups.items() if ps}   # modality ablation: no empty groups

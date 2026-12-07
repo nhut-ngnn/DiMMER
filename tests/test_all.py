@@ -276,3 +276,52 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok ", name)
+
+
+def test_crf():
+    """Speaker CRF: log Z, the gold-path NLL (with an unlabelled utterance marginalised) and the marginals match
+    brute-force enumeration; padding does not change them; DiMMER with crf trains end to end."""
+    import itertools
+    from dimmer.crf import SpeakerCRF
+    torch.manual_seed(0)
+    C, n = 3, 4
+    crf = SpeakerCRF(C)
+    with torch.no_grad():
+        crf.trans.normal_()
+    e = torch.randn(1, n, C)
+    spk = torch.tensor([[0, 0, 1, 0]])
+    y = torch.tensor([[2, -1, 0, 1]])
+    mask = torch.ones(1, n, dtype=torch.bool)
+
+    def score(path):
+        s = sum(e[0, t, c] for t, c in enumerate(path))
+        for t in range(1, n):
+            s = s + crf.trans[int(spk[0, t] == spk[0, t - 1]), path[t - 1], path[t]]
+        return s
+    paths = list(itertools.product(range(C), repeat=n))
+    S = torch.stack([score(p) for p in paths])
+    logz = torch.logsumexp(S, 0)
+    ok = [i for i, p in enumerate(paths) if all(y[0, t] < 0 or p[t] == y[0, t] for t in range(n))]
+    nll_bf = (logz - torch.logsumexp(S[ok], 0)) / 3
+    assert torch.allclose(crf.nll(e, spk, y, mask), nll_bf, atol=1e-4)
+    marg = crf.marginals(e, spk, mask).exp()[0]
+    P = (S - logz).exp()
+    for t in range(n):
+        bf = torch.stack([P[[i for i, p in enumerate(paths) if p[t] == c]].sum() for c in range(C)])
+        assert torch.allclose(marg[t], bf, atol=1e-4), t
+    # padding: the same dialogue next to a longer one
+    e2 = torch.cat([torch.cat([e, torch.randn(1, 3, C)], 1), torch.randn(1, n + 3, C)])
+    spk2 = torch.cat([torch.cat([spk, torch.zeros(1, 3, dtype=torch.long)], 1), torch.zeros(1, n + 3, dtype=torch.long)])
+    m2 = torch.ones(2, n + 3, dtype=torch.bool)
+    m2[0, n:] = False
+    assert torch.allclose(crf.marginals(e2, spk2, m2)[0, :n].exp(), marg, atol=1e-5)
+    # end to end
+    cfg = small_cfg(crf=True, graph="pre")
+    model = DiMMER(cfg).train()
+    batch = collate([rand_dialogue(cfg, 7), rand_dialogue(cfg, 11)])
+    logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    loss, _ = dimmer_loss(logits, batch["labels"], batch["mask"])
+    loss = loss + model.crf.nll(logits["x"], batch["speakers"], batch["labels"], batch["mask"])
+    loss.backward()
+    assert model.crf.trans.grad is not None and model.crf.trans.grad.abs().sum() > 0
+    assert "crf" in model.branch_parameters()

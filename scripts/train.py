@@ -52,6 +52,8 @@ def evaluate(model, loader, dev, label_names, desc="eval"):
         logits = model({m: b[m] for m in "tav"}, b["speakers"], b["mask"])
         valid = b["mask"] & (b["labels"] >= 0)
         ys.append(b["labels"][valid].cpu())
+        if model.crf is not None:   # posterior marginals of the speaker-aware CRF replace the fused softmax
+            logits = {**logits, "x": model.crf.marginals(logits["x"], b["speakers"], b["mask"])}
         nll += F.cross_entropy(logits["x"][valid], b["labels"][valid], reduction="sum").item()
         for h in probs:
             probs[h].append(logits[h].softmax(-1)[valid].cpu())
@@ -107,6 +109,9 @@ def main():
     ap.add_argument("--graph_speaker", action="store_true", help="split temporal relations by same/other speaker")
     ap.add_argument("--graph_dropout", type=float, default=None, help="dropout inside the graph (default: --dropout)")
     ap.add_argument("--graph_edge_drop", type=float, default=0.0, help="DropEdge probability in the graph")
+    ap.add_argument("--crf", type=float, default=0.0,
+                    help="> 0: weight of the speaker-aware CRF loss (dimmer/crf.py); prediction = CRF marginals")
+    ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
                          "gated_moe = gated + gate over the logits of the fused and unimodal heads")
@@ -212,7 +217,7 @@ def main():
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 graph=args.graph, graph_wp=args.graph_wp, graph_wf=args.graph_wf, graph_speaker=args.graph_speaker,
-                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop,
+                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
                 use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,
@@ -242,7 +247,7 @@ def main():
                           minlength=cfg.n_classes).astype(np.float64)
         prior = np.maximum(cnt, 1) / cnt.sum()
         logit_adj = torch.tensor(args.logit_adjust * np.log(prior), dtype=torch.float32, device=dev)
-    opt = MultiOptimizer(model, lr=tr["lr"], weight_decay=args.weight_decay, mode=args.optim_mode,
+    opt = MultiOptimizer(model, lr=tr["lr"], lrs={"crf": args.crf_lr}, weight_decay=args.weight_decay, mode=args.optim_mode,
                          optimizer=args.optimizer)
     mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids), batch_size=tr["batch_size"],  # noqa: E731
                                     shuffle=sh, collate_fn=collate)
@@ -313,6 +318,8 @@ def main():
                               tau_sq=args.tau_sq, logit_adjust=logit_adj, kl_mode=args.kl_mode)
         if need_h:
             loss = loss + args.supcon * supcon(aux["O"]["x"], b["labels"], b["mask"], args.supcon_tau)
+        if args.crf > 0:
+            loss = loss + args.crf * model.crf.nll(logits["x"], b["speakers"], b["labels"], b["mask"])
         return loss, logits
 
     def step_loss(b):

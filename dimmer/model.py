@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .graph import MultimodalGraph
+from .crf import SpeakerCRF
 from .modules import LRBM, MCAF, Classifier, SinusoidalPE
 
 MODALITIES = ("t", "a", "v")
@@ -63,6 +64,7 @@ class DiMMERConfig:
     graph_speaker: bool = False
     graph_dropout: float | None = None   # None -> dropout
     graph_edge_drop: float = 0.0         # DropEdge probability (training only)
+    crf: bool = False                    # speaker-aware linear-chain CRF on the fused head (dimmer/crf.py)
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
     grad_ckpt: bool = False        # gradient checkpointing of the LRBM layers (less GPU memory)
@@ -123,6 +125,8 @@ class DiMMER(nn.Module):
         # Sec 3.4 / 3.5: classifiers for t, a, v and fused x
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
                                   for m in self.mods + ("x",)})
+        # speaker-aware CRF over the fused head (dimmer/crf.py); the logits stay the CRF emissions
+        self.crf = SpeakerCRF(cfg.n_classes) if cfg.crf else None
         assert cfg.fusion in ("sum", "gated", "gated_moe"), cfg.fusion
         if cfg.fusion != "sum":
             M = len(self.mods)
@@ -213,6 +217,8 @@ class DiMMER(nn.Module):
             parts = name.split(".")
             if parts[0] in ("in_norm", "proj", "lrbm", "cls") and parts[1] in self.mods:
                 groups[parts[1]].append(p)
+            elif parts[0] == "crf":
+                groups.setdefault("crf", []).append(p)
             else:  # mcaf.*, cls.x.*, spk.*
                 groups["fusion"].append(p)
         return groups
