@@ -115,6 +115,24 @@ and adds +0.3 to +0.5 to the ensembles; mean gains are within noise. Emotion shi
 model: +1.1 over CORECT, +1.8 over the paper) and nothing elsewhere: the teachers, trained on 4/5 of the data, are
 not stronger than the student. Teacher runs: `summary_oof.txt`, `run_summaries/oof`.
 
+## Further attempts (on the best setting of each benchmark)
+| | IEMOCAP 6 | IEMOCAP 4 | MELD |
+|---|---|---|---|
+| best setting (above) | 72.66 ± 0.72 / 73.62 | **89.81 ± 0.51 / 90.69** | 66.97 ± 0.20 / **67.29** |
+| + dynamic CRF transitions A_t = A^r + W[h_t*h_(t-1); abs(h_t-h_(t-1))] (`--crf_dyn`) | 72.86 ± 1.03 / 73.33 | 89.48 / 90.06 | 66.93 / 67.33 |
+| + multi-view audio (cf_aft + frozen WavLM, `concat_modality.py`) | 72.26 / 73.59 | 89.07 / 89.96 | |
+| + third audio view (frozen HuBERT-large, layers chosen on train / valid) | 71.14 / 71.51 | 88.62 / 89.39 | 66.89 / 66.85 |
+| + sub-dialogue crop p 0.5 (`--crop 0.5 --crop_min 0.5`) | 72.84 ± 0.81 / **73.83** | 89.66 / 90.02 | **66.98** / 67.16 |
+| + sub-dialogue crop p 1 (min 0.3) | 71.81 / 72.66 | 89.42 / 89.74 | |
+| + crop p 0.5 + KD beta 1 | **73.32 ± 0.60** / 73.68 (69.77) | | |
+
+Valid-fitted per-class decision biases (`calibrate_bias.py`, applied to DiMMER and the baselines alike) lower test
+WF1 almost everywhere (e.g. IEMOCAP 6: 72.66 -> 71.68; `calibrate_bias.txt`): the valid split is too small.
+All differences in this table are within about one seed std.
+
+**Best single models (valid-selected, same features as the baselines):** IEMOCAP 6 73.32 (crop + KD; CORECT 71.49 -
+72.04, paper 71.40), IEMOCAP 4 89.81 (CORECT 88.79), MELD 66.97 - 66.99 (DiGemo 66.03, paper 67.18).
+
 ## What did not help (within noise or worse)
 gated / gated_moe fusion, hyper-parameter + self-distillation sweep (`summary_sweep4.txt`), LLM teacher and
 DiMMER-LLM (Qwen2.5 1.5B / 7B, `summary_llm.txt`), EMA, graph dropout 0.7, OGM-GE (worse), R-Drop, SAM,
