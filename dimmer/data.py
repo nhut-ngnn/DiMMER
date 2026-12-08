@@ -67,7 +67,12 @@ class DialogueDataset(Dataset):
 
     def __getitem__(self, i):
         x = self.d[self.ids[i]]
-        return {
+        aux = {}
+        if "vad" in x:   # IEMOCAP dimensional labels (N, 3), NaN = missing (scripts/add_aux_labels.py)
+            aux["vad"] = torch.as_tensor(np.asarray(x["vad"]), dtype=torch.float32)
+        if "sent" in x:  # MELD sentiment (N,), -1 = missing
+            aux["sent"] = torch.as_tensor(np.asarray(x["sent"]), dtype=torch.long)
+        return {**aux,
             "t": torch.as_tensor(np.asarray(x["text"]), dtype=torch.float32),
             "a": torch.as_tensor(np.asarray(x["audio"]), dtype=torch.float32),
             "v": torch.as_tensor(np.asarray(x["visual"]), dtype=torch.float32),
@@ -94,4 +99,12 @@ def collate(batch):
         out["speakers"][i, :n] = b["speakers"]
         out["labels"][i, :n] = b["labels"]
         out["mask"][i, :n] = True
+    if "vad" in batch[0]:
+        out["vad"] = torch.full((B, L, 3), float("nan"))
+        for i, b in enumerate(batch):
+            out["vad"][i, : b["vad"].shape[0]] = b["vad"]
+    if "sent" in batch[0]:
+        out["sent"] = torch.full((B, L), -1, dtype=torch.long)
+        for i, b in enumerate(batch):
+            out["sent"][i, : b["sent"].shape[0]] = b["sent"]
     return out

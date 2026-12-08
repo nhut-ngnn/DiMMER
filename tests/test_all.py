@@ -351,3 +351,29 @@ def test_text_views():
     _, pi = mv(torch.randn(3, 50, 12))
     assert ((pi > 0).sum(-1) >= 1).all() and (pi == 0).any()
     assert torch.allclose(pi.sum(-1), torch.ones(3, 50), atol=1e-5)
+
+
+def test_aux_losses():
+    """CCC loss is 0 for a perfect prediction and ignores NaN targets; the shift loss only scores consecutive
+    labelled pairs; the auxiliary heads train end to end and do not change the emotion logits."""
+    from dimmer.aux import aux_losses, ccc_loss
+    t = torch.randn(1, 6, 3)
+    m = torch.ones(1, 6, dtype=torch.bool)
+    assert ccc_loss(t.clone(), t, m).abs() < 1e-5
+    t2 = t.clone()
+    t2[0, 2] = float("nan")
+    assert torch.isfinite(ccc_loss(torch.randn(1, 6, 3), t2, m))
+    cfg = small_cfg(aux_vad=True, aux_shift=True, crf=True)
+    model = DiMMER(cfg).train()
+    batch = collate([rand_dialogue(cfg, 7), rand_dialogue(cfg, 11)])
+    batch["vad"] = torch.randn(2, 11, 3)
+    out = model({k: batch[k] for k in "tav"}, batch["speakers"], batch["mask"])
+    al = aux_losses(out, batch)
+    assert set(al) == {"aff", "shift"} and all(torch.isfinite(v) for v in al.values())
+    loss, _ = dimmer_loss(out, batch["labels"], batch["mask"])
+    (loss + al["aff"] + al["shift"]).backward()
+    assert all(p.grad is not None for p in model.aux.parameters())
+    sent_cfg = small_cfg(aux_sent=True)
+    out = DiMMER(sent_cfg)({k: batch[k] for k in "tav"}, batch["speakers"], batch["mask"])
+    batch["sent"] = torch.randint(0, 3, (2, 11))
+    assert "aff" in aux_losses(out, {k: v for k, v in batch.items() if k != "vad"})

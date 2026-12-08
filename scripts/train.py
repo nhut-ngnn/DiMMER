@@ -31,6 +31,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from dimmer import PRESETS, DiMMER, DiMMERConfig, MultiOptimizer, dimmer_loss  # noqa: E402
+from dimmer.aux import aux_losses  # noqa: E402
 from dimmer.regularizers import SAM, ogm_apply, ogm_coefficients, rdrop_kl, supcon  # noqa: E402
 from dimmer.data import DialogueDataset, collate, load_features, loso_ids, split_ids  # noqa: E402
 
@@ -114,6 +115,10 @@ def main():
     ap.add_argument("--text_views", type=int, default=1,
                     help="> 1: the text features are this many concatenated encoders, mixed by a gate (dimmer/views.py)")
     ap.add_argument("--view_drop", type=float, default=0.0, help="training: drop each text view with this prob.")
+    ap.add_argument("--aux_aff", type=float, default=0.0,
+                    help="> 0: weight of the affect multi-task loss (IEMOCAP VAD CCC / MELD sentiment CE, dimmer/aux.py); "
+                         "needs a pickle from scripts/add_aux_labels.py")
+    ap.add_argument("--aux_shift", type=float, default=0.0, help="> 0: weight of the emotion-shift BCE (dimmer/aux.py)")
     ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
@@ -207,6 +212,9 @@ def main():
         torch.backends.cudnn.enabled = False
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     data = load_features(args.data)
+    first = next(iter(data["dialogues"].values()))
+    has_vad, has_sent = "vad" in first, "sent" in first
+    assert args.aux_aff == 0 or has_vad or has_sent, "--aux_aff needs a pickle from scripts/add_aux_labels.py"
     loso = args.dataset == "iemocap" and args.loso_session > 0
     if loso:
         train_ids, valid_ids, test_ids = loso_ids(data["dialogues"], args.loso_session, args.valid_ratio,
@@ -221,6 +229,7 @@ def main():
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 graph=args.graph, graph_wp=args.graph_wp, graph_wf=args.graph_wf, graph_speaker=args.graph_speaker,
                 graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0, text_views=args.text_views, view_drop=args.view_drop,
+                aux_vad=args.aux_aff > 0 and has_vad, aux_sent=args.aux_aff > 0 and has_sent, aux_shift=args.aux_shift > 0,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
                 use_mcaf=not args.no_mcaf, use_pe=not args.no_pe, use_speaker=not args.no_speaker,
@@ -321,6 +330,9 @@ def main():
                               tau_sq=args.tau_sq, logit_adjust=logit_adj, kl_mode=args.kl_mode)
         if need_h:
             loss = loss + args.supcon * supcon(aux["O"]["x"], b["labels"], b["mask"], args.supcon_tau)
+        if args.aux_aff > 0 or args.aux_shift > 0:
+            al = aux_losses(logits, b)
+            loss = loss + args.aux_aff * al.get("aff", 0.0) + args.aux_shift * al.get("shift", 0.0)
         if args.crf > 0:
             loss = loss + args.crf * model.crf.nll(logits["x"], b["speakers"], b["labels"], b["mask"])
         return loss, logits
