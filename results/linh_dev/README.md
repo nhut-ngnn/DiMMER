@@ -18,6 +18,11 @@ valid-selected epoch (`scripts/ensemble_seeds.py`, full table in `ensembles_upgr
 * **Multi-view text** (MELD, `scripts/concat_text.py`): text features of 4 fine-tuned encoders (RoBERTa-large
   utterance-context fine-tuned = base, RoBERTa-large full, DeBERTa-v3-large full, DeBERTa-v3-large 8 frozen layers)
   concatenated. All baselines get the same input (M3NET: the 4 encoders as its 4 native text views).
+* **Gated multi-view text** (`dimmer/views.py`, `--text_views 4 --view_drop 0.25`): per-view LayerNorm + projection
+  h^k, per-utterance gate pi = softmax_k(w^T tanh(U h^k) + log m^k), u = sum_k pi^k h^k; view dropout m ~ Bernoulli.
+* **Auxiliary objectives from the datasets' own labels** (`dimmer/aux.py`, `scripts/add_aux_labels.py`):
+  L_aff = 1 - mean_d CCC(W O_x, VAD) on IEMOCAP (valence / arousal / dominance), CE on MELD sentiment
+  (`--aux_aff`); emotion shift BCE on consecutive utterances (`--aux_shift`).
 * SupCon on the fused states (`--supcon`), DropEdge (`--graph_edge_drop`); OGM-GE, R-Drop, SAM (did not help).
 
 ## Encoder cross-fitting (IEMOCAP)
@@ -74,6 +79,26 @@ The margins over CORECT on IEMOCAP are within one seed std.
 | paper (Table 4) | | 67.18 | |
 
 With multi-view text DiMMER is ~0.9 WF1 above the best baseline on the same features (std 0.1-0.35).
+
+## IEMOCAP with cross-fitted multi-view text (4 encoders, `iemocap_mt_cf`), all models on the same features
+| | DiMMER | DiGemo | M3NET | CORECT |
+|---|---|---|---|---|
+| 4-class (single / ens) | **89.81 ± 0.50 / 90.36** (gated views + graph + CRF, best valid 86.11) | 88.47 / 88.46 | 87.01 / 88.33 | 86.66 / 88.42 |
+| 4-class, + L_aff (gamma 1) | 89.81 ± 0.51 / **90.69** | | | |
+| 6-class (single / ens) | **72.46 ± 1.66 / 73.13** (concat + graph + CRF) | 70.34 / 70.79 | 70.07 / 72.36 | 69.63 / 70.88 |
+
+Gated views vs concatenation: better on IEMOCAP 4-class (89.81 vs 88.92), worse on 6-class (71.51 vs 72.46) and on
+MELD (66.31 - 66.61 vs 66.86; view dropout 0 / 0.25 / 0.5 = 66.31 / 66.49 / 66.61).
+
+## Auxiliary objectives (on the best setting of each benchmark)
+| | base | + L_aff 0.5 | + L_aff 1 | + L_shift 0.5 | + both 0.5 |
+|---|---|---|---|---|---|
+| IEMOCAP 6 (graph + CRF) | 72.53 ± 1.46 / 73.16 | 72.60 ± 0.46 / 73.37 | **72.66 ± 0.72 / 73.62** | 72.18 ± 0.46 / 73.21 | 72.59 ± 1.14 / 72.80 |
+| IEMOCAP 4 (multi-view) | 89.81 ± 0.50 / 90.36 | 89.40 / 90.43 | **89.81 ± 0.51 / 90.69** | 89.23 / 89.97 | 89.50 / 90.29 |
+| MELD (multi-view + graph + CRF) | 66.99 ± 0.35 / 67.07 | 66.90 / 66.86 | | 66.78 / 66.94 | 66.97 ± 0.20 / **67.29** |
+
+(single ± std / seed ensemble.) The VAD multi-task mostly lowers the seed variance (IEMOCAP 6: std 1.46 -> 0.46-0.72)
+and adds +0.3 to +0.5 to the ensembles; mean gains are within noise. Emotion shift alone slightly hurts.
 
 ## What did not help (within noise or worse)
 gated / gated_moe fusion, hyper-parameter + self-distillation sweep (`summary_sweep4.txt`), LLM teacher and
