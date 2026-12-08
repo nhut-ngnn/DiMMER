@@ -23,6 +23,10 @@ valid-selected epoch (`scripts/ensemble_seeds.py`, full table in `ensembles_upgr
 * **Auxiliary objectives from the datasets' own labels** (`dimmer/aux.py`, `scripts/add_aux_labels.py`):
   L_aff = 1 - mean_d CCC(W O_x, VAD) on IEMOCAP (valence / arousal / dominance), CE on MELD sentiment
   (`--aux_aff`); emotion shift BCE on consecutive utterances (`--aux_shift`).
+* **Cross-fitted ensemble distillation** (`--oof_fold k/K` teachers, `--distill GLOB` student): train dialogues
+  split into 5 folds; per fold and seed (0, 1, 2) a teacher is trained on the other 4 folds and predicts the held-out
+  one, so every soft target comes from a model that never saw that dialogue (valid / test untouched). Student loss
+  L + beta tau^2 KL(q || softmax(log p_s / tau)), q = softmax(log mean-teacher p / tau), p_s = CRF marginals, tau = 2.
 * SupCon on the fused states (`--supcon`), DropEdge (`--graph_edge_drop`); OGM-GE, R-Drop, SAM (did not help).
 
 ## Encoder cross-fitting (IEMOCAP)
@@ -99,6 +103,17 @@ MELD (66.31 - 66.61 vs 66.86; view dropout 0 / 0.25 / 0.5 = 66.31 / 66.49 / 66.6
 
 (single ± std / seed ensemble.) The VAD multi-task mostly lowers the seed variance (IEMOCAP 6: std 1.46 -> 0.46-0.72)
 and adds +0.3 to +0.5 to the ensembles; mean gains are within noise. Emotion shift alone slightly hurts.
+
+## Cross-fitted ensemble distillation (on the best setting of each benchmark, 15 teachers each)
+| | base | + KD beta 1 | + KD beta 3 |
+|---|---|---|---|
+| IEMOCAP 6 (graph + CRF + L_aff) | 72.66 ± 0.72 / 73.62 (68.94) | **73.18 ± 0.54** / 73.57 (70.25) | 72.81 ± 0.55 / 73.20 (69.46) |
+| IEMOCAP 4 (multi-view + graph + CRF + L_aff) | **89.81 ± 0.51 / 90.69** (86.37) | 89.66 ± 0.41 / 90.22 | 89.75 ± 0.39 / 89.94 |
+| MELD (multi-view + graph + CRF + L_aff + L_shift) | **66.97 ± 0.20 / 67.29** (68.80) | 66.65 ± 0.14 / 66.59 | 66.96 ± 0.11 / 66.95 |
+
+(single ± std / seed ensemble (valid).) Distillation helps IEMOCAP 6-class (+0.5 single, valid +1.3; best single
+model: +1.1 over CORECT, +1.8 over the paper) and nothing elsewhere: the teachers, trained on 4/5 of the data, are
+not stronger than the student. Teacher runs: `summary_oof.txt`, `run_summaries/oof`.
 
 ## What did not help (within noise or worse)
 gated / gated_moe fusion, hyper-parameter + self-distillation sweep (`summary_sweep4.txt`), LLM teacher and
