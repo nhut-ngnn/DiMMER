@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import copy
 import math
 import json
@@ -119,6 +120,13 @@ def main():
                     help="> 0: weight of the affect multi-task loss (IEMOCAP VAD CCC / MELD sentiment CE, dimmer/aux.py); "
                          "needs a pickle from scripts/add_aux_labels.py")
     ap.add_argument("--aux_shift", type=float, default=0.0, help="> 0: weight of the emotion-shift BCE (dimmer/aux.py)")
+    ap.add_argument("--oof_fold", default=None,
+                    help="k/K: train without fold k of K of the training dialogues and save the best model's "
+                         "predictions on it (oof.npz): cross-fitted teacher for --distill")
+    ap.add_argument("--distill", default=None,
+                    help="glob of teacher run dirs with oof.npz: soft targets = mean of their out-of-fold predictions")
+    ap.add_argument("--distill_beta", type=float, default=1.0)
+    ap.add_argument("--distill_tau", type=float, default=2.0)
     ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
@@ -221,6 +229,30 @@ def main():
                                                   args.split_seed)
     else:
         train_ids, valid_ids, test_ids = split_ids(data, args.valid_ratio, args.split_seed)
+
+    held_ids = []
+    if args.oof_fold:
+        k, K = (int(v) for v in args.oof_fold.split("/"))
+        order = sorted(train_ids)
+        random.Random(12345).shuffle(order)          # the same folds for every seed
+        held_ids = [d for j, d in enumerate(order) if j % K == k - 1]
+        train_ids = [d for d in train_ids if d not in set(held_ids)]
+        print(f"oof fold {k}/{K}: {len(train_ids)} train dialogues, {len(held_ids)} held out")
+    if args.distill:
+        acc = {}
+        runs_t = sorted(glob.glob(os.path.join(args.distill, "oof.npz")))
+        assert runs_t, args.distill
+        for f in runs_t:
+            z = np.load(f, allow_pickle=True)
+            for did, pr in zip(z["dids"], z["probs"]):
+                acc.setdefault(str(did), []).append(np.asarray(pr, dtype=np.float32))
+        missing = [d for d in train_ids if d not in acc]
+        assert not missing, f"{len(missing)} train dialogues without a teacher prediction"
+        for d, ps in acc.items():
+            if d in data["dialogues"]:
+                data["dialogues"][d]["soft"] = np.mean(ps, 0)
+        print(f"distillation: {len(runs_t)} teacher runs, {np.mean([len(acc[d]) for d in train_ids]):.1f} "
+              f"predictions per train dialogue, beta {args.distill_beta}, tau {args.distill_tau}")
 
     mcfg = dict(preset["model"])
     mcfg.update(d_text=data["dims"]["text"], d_audio=data["dims"]["audio"],
@@ -333,9 +365,23 @@ def main():
         if args.aux_aff > 0 or args.aux_shift > 0:
             al = aux_losses(logits, b)
             loss = loss + args.aux_aff * al.get("aff", 0.0) + args.aux_shift * al.get("shift", 0.0)
+        if args.distill and "soft" in b:
+            loss = loss + args.distill_beta * distill_kl(logits["x"], b, args.distill_tau)
         if args.crf > 0:
             loss = loss + args.crf * model.crf.nll(logits["x"], b["speakers"], b["labels"], b["mask"])
         return loss, logits
+
+    def distill_kl(z, b, tau):
+        """tau^2 KL(q || p_s^tau): q = mean teacher probabilities sharpened / softened to temperature tau
+        (q ~ p_bar^(1/tau)); p_s = the student's CRF marginals if it has a CRF, else its softmax."""
+        ok = b["mask"].bool() & torch.isfinite(b["soft"]).all(-1)
+        if not ok.any():
+            return z.sum() * 0
+        logp = (model.crf.marginals(z, b["speakers"], b["mask"]) if model.crf is not None
+                else z.float().log_softmax(-1))[ok]
+        logq_s = (logp / tau).log_softmax(-1)
+        q = (b["soft"][ok].clamp_min(1e-8).log() / tau).softmax(-1)
+        return tau ** 2 * (q * (q.clamp_min(1e-8).log() - logq_s)).sum(-1).mean()
 
     def step_loss(b):
         loss, logits = one_pass(b)
@@ -425,6 +471,22 @@ def main():
         if args.stop_after and ep >= args.stop_after and ep < args.epochs:
             print(f"stopped after epoch {ep} (--stop_after); continue with: --resume {run} --epochs {args.epochs}")
             break
+    if held_ids:   # out-of-fold predictions of the selected model (teacher for --distill)
+        eval_model.load_state_dict(torch.load(f"{run}/best.pt", map_location=dev)["model"])
+        hr = evaluate(eval_model, mk(held_ids, False), dev, data["label_names"], desc="oof")
+        out, pos = [], 0
+        for d in held_ids:
+            lab = np.asarray(data["dialogues"][d]["labels"])
+            pr = np.full((len(lab), hr["probs"].shape[1]), np.nan, dtype=np.float32)
+            n = int((lab >= 0).sum())
+            pr[lab >= 0] = hr["probs"][pos: pos + n]
+            pos += n
+            out.append(pr)
+        assert pos == len(hr["probs"])
+        probs = np.empty(len(out), dtype=object)
+        probs[:] = out
+        np.savez(f"{run}/oof.npz", dids=np.array(held_ids, dtype=object), probs=probs)
+        print(f"oof fold WF1 {hr['wf1']:.2f} ({len(held_ids)} dialogues) -> {run}/oof.npz")
     json.dump({"best_epoch": best["epoch"], "select": args.select, "select_wf1": best["wf1"],
                "select_loss": best["loss"],
                "test": {k: best["test"][k] for k in ("wa", "ua", "wf1", "per_class_f1", "cm")}},

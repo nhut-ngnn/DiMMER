@@ -72,6 +72,8 @@ class DialogueDataset(Dataset):
             aux["vad"] = torch.as_tensor(np.asarray(x["vad"]), dtype=torch.float32)
         if "sent" in x:  # MELD sentiment (N,), -1 = missing
             aux["sent"] = torch.as_tensor(np.asarray(x["sent"]), dtype=torch.long)
+        if "soft" in x:  # ensemble-distillation targets (N, C), NaN = none (scripts/train.py --distill)
+            aux["soft"] = torch.as_tensor(np.asarray(x["soft"]), dtype=torch.float32)
         return {**aux,
             "t": torch.as_tensor(np.asarray(x["text"]), dtype=torch.float32),
             "a": torch.as_tensor(np.asarray(x["audio"]), dtype=torch.float32),
@@ -103,6 +105,11 @@ def collate(batch):
         out["vad"] = torch.full((B, L, 3), float("nan"))
         for i, b in enumerate(batch):
             out["vad"][i, : b["vad"].shape[0]] = b["vad"]
+    if all("soft" in b for b in batch):
+        C = batch[0]["soft"].shape[-1]
+        out["soft"] = torch.full((B, L, C), float("nan"))
+        for i, b in enumerate(batch):
+            out["soft"][i, : b["soft"].shape[0]] = b["soft"]
     if "sent" in batch[0]:
         out["sent"] = torch.full((B, L), -1, dtype=torch.long)
         for i, b in enumerate(batch):
