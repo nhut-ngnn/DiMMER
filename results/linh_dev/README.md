@@ -137,3 +137,18 @@ All differences in this table are within about one seed std.
 gated / gated_moe fusion, hyper-parameter + self-distillation sweep (`summary_sweep4.txt`), LLM teacher and
 DiMMER-LLM (Qwen2.5 1.5B / 7B, `summary_llm.txt`), EMA, graph dropout 0.7, OGM-GE (worse), R-Drop, SAM,
 CRF on MELD with the base features, a single stronger MELD text encoder.
+
+## MELD: LLM classifier (Qwen2.5-7B-Instruct, LoRA r 16) and late fusion with DiMMER
+`scripts/llm_erc.py`: each utterance with 12 previous / 2 next utterances and speaker names; last-token state ->
+linear head; 2 epochs, checkpoint chosen on valid. `scripts/fuse_llm.py`: p ~ exp((1-w) log p_DiMMER + w log p_LLM),
+w chosen on valid; DiMMER = 5-seed ensemble of `meld_mt_graph_post_crf1_aff05sh05_c05`.
+
+| model | valid WF1 | test WF1 |
+|---|---|---|
+| DiMMER 5-seed ensemble | 68.65 | 67.16 |
+| Qwen2.5-7B LoRA, single seed (seeds 0 / 1 / 2) | 70.75 / 71.02 / 70.78 | 69.79 / 69.18 / 69.26 (69.41 ± 0.33) |
+| Qwen2.5-7B, 3-seed ensemble | 71.32 | 70.14 |
+| DiMMER + Qwen seed 0 (w 0.8) | 71.10 | 70.57 |
+| **DiMMER + Qwen 3 seeds (w 0.95)** | 71.68 | **70.07** |
+
+Caveat: the LLM may have seen *Friends* transcripts in pre-training (applies to every LLM-based MELD result).
