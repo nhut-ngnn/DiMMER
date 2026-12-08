@@ -55,7 +55,8 @@ def evaluate(model, loader, dev, label_names, desc="eval"):
         valid = b["mask"] & (b["labels"] >= 0)
         ys.append(b["labels"][valid].cpu())
         if model.crf is not None:   # posterior marginals of the speaker-aware CRF replace the fused softmax
-            logits = {**logits, "x": model.crf.marginals(logits["x"], b["speakers"], b["mask"])}
+            logits = {**logits, "x": model.crf.marginals(logits["x"], b["speakers"], b["mask"],
+                                                            logits.get("crf_h"))}
         nll += F.cross_entropy(logits["x"][valid], b["labels"][valid], reduction="sum").item()
         for h in probs:
             probs[h].append(logits[h].softmax(-1)[valid].cpu())
@@ -127,6 +128,11 @@ def main():
                     help="glob of teacher run dirs with oof.npz: soft targets = mean of their out-of-fold predictions")
     ap.add_argument("--distill_beta", type=float, default=1.0)
     ap.add_argument("--distill_tau", type=float, default=2.0)
+    ap.add_argument("--crop", type=float, default=0.0,
+                    help="probability of training on a random contiguous sub-dialogue (augmentation)")
+    ap.add_argument("--crop_min", type=float, default=0.5, help="minimum sub-dialogue length (fraction)")
+    ap.add_argument("--crf_dyn", action="store_true",
+                    help="content-dependent CRF transitions A_t = A^r + W[h_t*h_(t-1); |h_t-h_(t-1)|]")
     ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
     ap.add_argument("--fusion", default="sum", choices=["sum", "gated", "gated_moe"],
                     help="O_x from the O_m: sum = Eq. (15); gated = per-utterance modality gate; "
@@ -260,7 +266,7 @@ def main():
                 d_state=args.d_state, ssm_backend=args.ssm_backend, grad_ckpt=args.grad_ckpt,
                 n_lrbm_layers=args.n_layers, modality_dropout=args.modality_dropout, fusion=args.fusion,
                 graph=args.graph, graph_wp=args.graph_wp, graph_wf=args.graph_wf, graph_speaker=args.graph_speaker,
-                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0, text_views=args.text_views, view_drop=args.view_drop,
+                graph_dropout=args.graph_dropout, graph_edge_drop=args.graph_edge_drop, crf=args.crf > 0, crf_dyn=args.crf_dyn, text_views=args.text_views, view_drop=args.view_drop,
                 aux_vad=args.aux_aff > 0 and has_vad, aux_sent=args.aux_aff > 0 and has_sent, aux_shift=args.aux_shift > 0,
                 modalities=tuple(m.strip() for m in args.modalities.split(",")),
                 use_ssm=not args.no_ssm, bidirectional=not args.unidirectional, use_ffn=not args.no_ffn,
@@ -293,7 +299,8 @@ def main():
         logit_adj = torch.tensor(args.logit_adjust * np.log(prior), dtype=torch.float32, device=dev)
     opt = MultiOptimizer(model, lr=tr["lr"], lrs={"crf": args.crf_lr}, weight_decay=args.weight_decay, mode=args.optim_mode,
                          optimizer=args.optimizer)
-    mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids), batch_size=tr["batch_size"],  # noqa: E731
+    mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids, args.crop if sh else 0.0, args.crop_min),  # noqa: E731
+                                    batch_size=tr["batch_size"],  # noqa: E731
                                     shuffle=sh, collate_fn=collate)
     train_dl, valid_dl, test_dl = mk(train_ids, True), mk(valid_ids, False), mk(test_ids, False)
     scheds = []
@@ -366,18 +373,19 @@ def main():
             al = aux_losses(logits, b)
             loss = loss + args.aux_aff * al.get("aff", 0.0) + args.aux_shift * al.get("shift", 0.0)
         if args.distill and "soft" in b:
-            loss = loss + args.distill_beta * distill_kl(logits["x"], b, args.distill_tau)
+            loss = loss + args.distill_beta * distill_kl(logits["x"], b, args.distill_tau, logits.get("crf_h"))
         if args.crf > 0:
-            loss = loss + args.crf * model.crf.nll(logits["x"], b["speakers"], b["labels"], b["mask"])
+            loss = loss + args.crf * model.crf.nll(logits["x"], b["speakers"], b["labels"], b["mask"],
+                                                     logits.get("crf_h"))
         return loss, logits
 
-    def distill_kl(z, b, tau):
+    def distill_kl(z, b, tau, logits_h=None):
         """tau^2 KL(q || p_s^tau): q = mean teacher probabilities sharpened / softened to temperature tau
         (q ~ p_bar^(1/tau)); p_s = the student's CRF marginals if it has a CRF, else its softmax."""
         ok = b["mask"].bool() & torch.isfinite(b["soft"]).all(-1)
         if not ok.any():
             return z.sum() * 0
-        logp = (model.crf.marginals(z, b["speakers"], b["mask"]) if model.crf is not None
+        logp = (model.crf.marginals(z, b["speakers"], b["mask"], logits_h) if model.crf is not None
                 else z.float().log_softmax(-1))[ok]
         logq_s = (logp / tau).log_softmax(-1)
         q = (b["soft"][ok].clamp_min(1e-8).log() / tau).softmax(-1)

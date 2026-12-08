@@ -15,6 +15,13 @@ starts as the independent softmax. Utterances without a label (e.g. IEMOCAP 4-cl
 normalised by the number of labelled utterances. Prediction uses the posterior marginals
 p(y_t = c | x) = exp(alpha_t[c] + beta_t[c] - log Z) (forward-backward), i.e. the decoding that maximises the
 expected number of correct utterances; they are also the probabilities saved for ensembles.
+
+Dynamic transitions (dyn=True): the transition between t-1 and t also depends on the content of the two utterances,
+
+    A_t = A^{r_t} + reshape_{CxC}( W [LN(h_t) * LN(h_{t-1}) ; |LN(h_t) - LN(h_{t-1})|] ),      W initialised at 0,
+
+with h_t the fused state O_x of utterance t, so the CRF starts as the static speaker-aware CRF and learns e.g. that a
+calm reply to an angry turn does not carry the anger over.
 """
 from __future__ import annotations
 
@@ -25,15 +32,29 @@ NEG = -1e4
 
 
 class SpeakerCRF(nn.Module):
-    def __init__(self, n_classes: int):
+    def __init__(self, n_classes: int, d: int = 0, dropout: float = 0.0):
         super().__init__()
+        self.C = n_classes
         self.trans = nn.Parameter(torch.zeros(2, n_classes, n_classes))   # [other speaker, same speaker]
+        self.dyn = None
+        if d > 0:   # content-dependent transitions
+            self.dyn_norm = nn.LayerNorm(d)
+            self.dyn_drop = nn.Dropout(dropout)
+            self.dyn = nn.Linear(2 * d, n_classes * n_classes)
+            nn.init.zeros_(self.dyn.weight)
+            nn.init.zeros_(self.dyn.bias)
 
-    def _transitions(self, speakers: torch.Tensor) -> torch.Tensor:
+    def _transitions(self, speakers: torch.Tensor, h: torch.Tensor | None = None) -> torch.Tensor:
         """(B, L, C, C): A_t used between t-1 and t (row = y_{t-1}); A_0 unused."""
         same = torch.zeros_like(speakers)
         same[:, 1:] = (speakers[:, 1:] == speakers[:, :-1]).long()
-        return self.trans[same]
+        A = self.trans[same]
+        if self.dyn is not None and h is not None:
+            h = self.dyn_drop(self.dyn_norm(h.float()))
+            prev = torch.cat([h[:, :1], h[:, :-1]], 1)
+            dA = self.dyn(torch.cat([h * prev, (h - prev).abs()], -1))
+            A = A + dA.view(*dA.shape[:2], self.C, self.C)
+        return A
 
     @staticmethod
     def _forward(e: torch.Tensor, A: torch.Tensor, mask: torch.Tensor):
@@ -46,10 +67,11 @@ class SpeakerCRF(nn.Module):
             out.append(alpha)
         return torch.stack(out, 1), torch.logsumexp(alpha, -1)
 
-    def nll(self, logits: torch.Tensor, speakers: torch.Tensor, labels: torch.Tensor, mask: torch.Tensor):
+    def nll(self, logits: torch.Tensor, speakers: torch.Tensor, labels: torch.Tensor, mask: torch.Tensor,
+            h: torch.Tensor | None = None):
         mask = mask.bool()
         e = logits.float()
-        A = self._transitions(speakers)
+        A = self._transitions(speakers, h)
         known = mask & (labels >= 0)
         if not known.any():
             return e.sum() * 0
@@ -60,11 +82,12 @@ class SpeakerCRF(nn.Module):
         has = mask[:, 0]
         return (logz - logz_gold)[has].sum() / known.sum()
 
-    def marginals(self, logits: torch.Tensor, speakers: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def marginals(self, logits: torch.Tensor, speakers: torch.Tensor, mask: torch.Tensor,
+                  h: torch.Tensor | None = None) -> torch.Tensor:
         """log p(y_t | x), (B, L, C)."""
         mask = mask.bool()
         e = logits.float()
-        A = self._transitions(speakers)
+        A = self._transitions(speakers, h)
         alphas, logz = self._forward(e, A, mask)
         L = e.shape[1]
         beta = torch.zeros_like(e[:, 0])

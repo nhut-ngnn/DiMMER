@@ -71,6 +71,7 @@ class DiMMERConfig:
     aux_vad: bool = False                # auxiliary heads on O_x (dimmer/aux.py): VAD regression (IEMOCAP)
     aux_sent: bool = False               # sentiment (MELD)
     aux_shift: bool = False              # emotion shift between consecutive utterances
+    crf_dyn: bool = False                # content-dependent CRF transitions (dimmer/crf.py)
     crf: bool = False                    # speaker-aware linear-chain CRF on the fused head (dimmer/crf.py)
     use_pe: bool = True            # positional encoding (Eq. 2)
     use_speaker: bool = True       # speaker embedding (Eq. 3-4)
@@ -136,7 +137,7 @@ class DiMMER(nn.Module):
         self.cls = nn.ModuleDict({m: Classifier(d, cfg.n_classes, cfg.dropout)
                                   for m in self.mods + ("x",)})
         # speaker-aware CRF over the fused head (dimmer/crf.py); the logits stay the CRF emissions
-        self.crf = SpeakerCRF(cfg.n_classes) if cfg.crf else None
+        self.crf = (SpeakerCRF(cfg.n_classes, d if cfg.crf_dyn else 0, cfg.dropout) if cfg.crf else None)
         self.aux = (AuxHeads(d, cfg.aux_vad, cfg.aux_sent, cfg.aux_shift, cfg.dropout)
                     if (cfg.aux_vad or cfg.aux_sent or cfg.aux_shift) else None)
         assert cfg.fusion in ("sum", "gated", "gated_moe"), cfg.fusion
@@ -218,6 +219,8 @@ class DiMMER(nn.Module):
             gates["heads"] = b
         if self.aux is not None:
             logits.update(self.aux(O["x"]))
+        if self.crf is not None and self.crf.dyn is not None:
+            logits["crf_h"] = O["x"]                                     # input of the dynamic CRF transitions
         if return_features:
             return logits, {"H": H, "H_F": H_F, "O": O, "gates": gates}
         return logits

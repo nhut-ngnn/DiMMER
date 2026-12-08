@@ -58,9 +58,13 @@ def loso_ids(dialogue_ids, test_session: int = 5, valid_ratio: float = 0.1, seed
 
 
 class DialogueDataset(Dataset):
-    def __init__(self, data: dict, ids: list):
+    """crop > 0 (training only): with probability `crop` a dialogue is replaced by a random contiguous sub-dialogue
+    of length ~ U[ceil(crop_min * n), n] (sub-dialogue augmentation: more, shorter contexts from few dialogues)."""
+
+    def __init__(self, data: dict, ids: list, crop: float = 0.0, crop_min: float = 0.5):
         self.d = data["dialogues"]
         self.ids = list(ids)
+        self.crop, self.crop_min = crop, crop_min
 
     def __len__(self):
         return len(self.ids)
@@ -74,13 +78,19 @@ class DialogueDataset(Dataset):
             aux["sent"] = torch.as_tensor(np.asarray(x["sent"]), dtype=torch.long)
         if "soft" in x:  # ensemble-distillation targets (N, C), NaN = none (scripts/train.py --distill)
             aux["soft"] = torch.as_tensor(np.asarray(x["soft"]), dtype=torch.float32)
-        return {**aux,
+        out = {**aux,
             "t": torch.as_tensor(np.asarray(x["text"]), dtype=torch.float32),
             "a": torch.as_tensor(np.asarray(x["audio"]), dtype=torch.float32),
             "v": torch.as_tensor(np.asarray(x["visual"]), dtype=torch.float32),
             "speakers": torch.as_tensor(x["speakers"], dtype=torch.long),
             "labels": torch.as_tensor(x["labels"], dtype=torch.long),
         }
+        n = out["labels"].numel()
+        if self.crop > 0 and n > 2 and random.random() < self.crop:
+            k = random.randint(max(2, int(np.ceil(self.crop_min * n))), n)
+            s0 = random.randint(0, n - k)
+            out = {key: v[s0:s0 + k] for key, v in out.items()}
+        return out
 
 
 def collate(batch):

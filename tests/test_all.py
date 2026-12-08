@@ -327,6 +327,48 @@ def test_crf():
     assert "crf" in model.branch_parameters()
 
 
+def test_crf_dyn():
+    """Dynamic CRF: starts equal to the static CRF (W = 0); with random W, log Z and the marginals match brute-force
+    enumeration with the per-step transitions A_t; padding invariance; the content path gets gradients."""
+    import itertools
+    from dimmer.crf import SpeakerCRF
+    torch.manual_seed(1)
+    C, n, d = 3, 4, 5
+    crf = SpeakerCRF(C, d).eval()
+    e, h = torch.randn(1, n, C), torch.randn(1, n, d)
+    spk = torch.tensor([[0, 1, 1, 0]])
+    mask = torch.ones(1, n, dtype=torch.bool)
+    assert torch.allclose(crf.marginals(e, spk, mask, h), crf.marginals(e, spk, mask), atol=1e-6)
+    with torch.no_grad():
+        crf.trans.normal_()
+        crf.dyn.weight.normal_()
+    A = crf._transitions(spk, h)[0]
+    paths = list(itertools.product(range(C), repeat=n))
+    S = torch.stack([sum(e[0, t, c] for t, c in enumerate(p)) + sum(A[t, p[t - 1], p[t]] for t in range(1, n))
+                     for p in paths])
+    logz = torch.logsumexp(S, 0)
+    P = (S - logz).exp()
+    marg = crf.marginals(e, spk, mask, h).exp()[0]
+    for t in range(n):
+        bf = torch.stack([P[[i for i, p in enumerate(paths) if p[t] == c]].sum() for c in range(C)])
+        assert torch.allclose(marg[t], bf, atol=1e-4), t
+    y = torch.tensor([[1, -1, 0, 2]])
+    ok = [i for i, p in enumerate(paths) if all(y[0, t] < 0 or p[t] == y[0, t] for t in range(n))]
+    assert torch.allclose(crf.nll(e, spk, y, mask, h), (logz - torch.logsumexp(S[ok], 0)) / 3, atol=1e-4)
+    e2, h2 = torch.cat([e, torch.randn(1, 2, C)], 1), torch.cat([h, torch.randn(1, 2, d)], 1)
+    m2 = torch.ones(1, n + 2, dtype=torch.bool)
+    m2[0, n:] = False
+    spk2 = torch.cat([spk, torch.zeros(1, 2, dtype=torch.long)], 1)
+    assert torch.allclose(crf.marginals(e2, spk2, m2, h2)[0, :n].exp(), marg, atol=1e-5)
+    cfg = small_cfg(crf=True, crf_dyn=True, graph="pre")
+    model = DiMMER(cfg).train()
+    batch = collate([rand_dialogue(cfg, 7), rand_dialogue(cfg, 11)])
+    logits = model({m: batch[m] for m in "tav"}, batch["speakers"], batch["mask"])
+    loss = model.crf.nll(logits["x"], batch["speakers"], batch["labels"], batch["mask"], logits["crf_h"])
+    loss.backward()
+    assert model.crf.dyn.weight.grad.abs().sum() > 0
+
+
 def test_text_views():
     """Gated multi-view text: gates sum to 1, padding invariance, every parameter gets a gradient, view dropout
     zeroes dropped views' gates and always keeps one, and test time ignores view_drop."""
@@ -377,3 +419,26 @@ def test_aux_losses():
     out = DiMMER(sent_cfg)({k: batch[k] for k in "tav"}, batch["speakers"], batch["mask"])
     batch["sent"] = torch.randint(0, 3, (2, 11))
     assert "aff" in aux_losses(out, {k: v for k, v in batch.items() if k != "vad"})
+
+
+def test_crop():
+    """Sub-dialogue crop: aligned contiguous slices of every per-utterance field, length >= crop_min * n."""
+    import random
+    from dimmer.data import DialogueDataset
+    n = 10
+    x = {"text": np.arange(n)[:, None] * np.ones((1, 3)), "audio": np.arange(n)[:, None] * np.ones((1, 2)),
+         "visual": np.arange(n)[:, None] * np.ones((1, 2)), "speakers": list(range(n)), "labels": list(range(n)),
+         "vad": np.arange(n)[:, None] * np.ones((1, 3))}
+    ds = DialogueDataset({"dialogues": {"d": x}}, ["d"], crop=1.0, crop_min=0.5)
+    random.seed(0)
+    lens = set()
+    for _ in range(50):
+        o = ds[0]
+        k = o["labels"].numel()
+        lens.add(k)
+        assert k >= 5
+        s0 = int(o["labels"][0])
+        for key in ("t", "a", "v", "vad", "speakers"):
+            assert torch.equal(o[key].reshape(k, -1)[:, 0].long(), torch.arange(s0, s0 + k)), key
+    assert len(lens) > 1
+    assert DialogueDataset({"dialogues": {"d": x}}, ["d"])[0]["labels"].numel() == n
