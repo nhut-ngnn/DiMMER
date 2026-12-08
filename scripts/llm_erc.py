@@ -1,4 +1,4 @@
-"""LLM emotion classifier for conversations (InstructERC-style context prompt, LoRA, classification head).
+"""LLM emotion classifier (optionally multimodal: --av adds audio / visual soft tokens of the target utterance) for conversations (InstructERC-style context prompt, LoRA, classification head).
 
 Each target utterance is shown with its dialogue context (previous --ctx_prev and next --ctx_next utterances, with
 speaker names); the last-token hidden state of the LLM feeds a linear head over the emotion classes.
@@ -48,20 +48,43 @@ def build_examples(data, manifest, split_ids, ctx_prev, ctx_next, label_names, m
                 lines.append(f"{utts[j]['speaker']}: {tx}{mark}")
             prompt = (f"Conversation:\n" + "\n".join(lines) +
                       f"\n\nWhich emotion does {u['speaker']} express in the utterance marked <<TARGET>> "
-                      f"(\"{u['text'].strip()[:max_chars]}\")? Options: {names}.\nAnswer:")
-            ex.append({"uid": dlg["utt_ids"][t], "prompt": prompt, "y": y})
+                      f"(\"{u['text'].strip()[:max_chars]}\")? Options: {names}.")
+            ex.append({"uid": dlg["utt_ids"][t], "prompt": prompt, "y": y,
+                       "a": np.asarray(dlg["audio"][t], np.float32), "v": np.asarray(dlg["visual"][t], np.float32)})
     return ex
 
 
 class Clf(nn.Module):
-    def __init__(self, lm, n_cls):
+    """Prompt tokens (left padded) + optional [audio][visual] soft tokens of the target utterance + fixed suffix."""
+
+    def __init__(self, lm, n_cls, suffix_ids, d_a=0, d_v=0, mod_drop=0.0):
         super().__init__()
         self.lm = lm
         h = lm.config.hidden_size
         self.head = nn.Sequential(nn.Dropout(0.1), nn.Linear(h, n_cls))
+        self.register_buffer("suffix", torch.tensor(suffix_ids, dtype=torch.long), persistent=False)
+        mk = lambda d: nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1024), nn.GELU(), nn.Linear(1024, h))
+        self.proj = nn.ModuleDict({k: mk(d) for k, d in (("a", d_a), ("v", d_v)) if d})
+        self.null = nn.ParameterDict({k: nn.Parameter(torch.zeros(h)) for k in self.proj})
+        self.mod_drop = mod_drop
 
-    def forward(self, ids, att):
-        out = self.lm(input_ids=ids, attention_mask=att, output_hidden_states=False, use_cache=False, return_dict=True)
+    def forward(self, ids, att, av=None):
+        emb = self.lm.get_input_embeddings()
+        B = ids.shape[0]
+        parts, masks = [emb(ids)], [att]
+        scale = parts[0].detach().float().norm(dim=-1).mean()
+        for k in self.proj:
+            x = self.proj[k](av[k]).float()
+            x = x / (x.norm(dim=-1, keepdim=True) + 1e-6) * scale
+            if self.training and self.mod_drop > 0:
+                keep = (torch.rand(B, 1, device=x.device) > self.mod_drop).float()
+                x = keep * x + (1 - keep) * self.null[k].float()
+            parts.append(x.to(parts[0].dtype)[:, None])
+            masks.append(att.new_ones(B, 1))
+        parts.append(emb(self.suffix)[None].expand(B, -1, -1))
+        masks.append(att.new_ones(B, len(self.suffix)))
+        out = self.lm(inputs_embeds=torch.cat(parts, 1), attention_mask=torch.cat(masks, 1),
+                      output_hidden_states=False, use_cache=False, return_dict=True)
         hs = out.last_hidden_state                       # left padding -> last position is the last token
         last = hs[:, -1].float()
         return self.head(last), last
@@ -83,7 +106,8 @@ def batches(ex, bs, shuffle, rng):
 
 def encode(tok, ex, b, max_len, dev):
     enc = tok([ex[k]["prompt"] for k in b], return_tensors="pt", padding=True, truncation=True, max_length=max_len)
-    return enc["input_ids"].to(dev), enc["attention_mask"].to(dev)
+    av = {k: torch.from_numpy(np.stack([ex[i][k] for i in b])).to(dev) for k in ("a", "v")}
+    return enc["input_ids"].to(dev), enc["attention_mask"].to(dev), av
 
 
 @torch.no_grad()
@@ -92,9 +116,9 @@ def predict(model, tok, ex, bs, max_len, dev, want_feats=False):
     probs = np.zeros((len(ex), model.head[1].out_features), np.float32)
     feats = None
     for b in batches(ex, bs, False, None):
-        ids, att = encode(tok, ex, b, max_len, dev)
+        ids, att, av = encode(tok, ex, b, max_len, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            z, h = model(ids, att)
+            z, h = model(ids, att, av)
         probs[b] = z.float().softmax(-1).cpu().numpy()
         if want_feats:
             if feats is None:
@@ -128,6 +152,8 @@ def main():
     ap.add_argument("--evals_per_epoch", type=int, default=3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no_feats", action="store_true")
+    ap.add_argument("--av", action="store_true", help="Qwen as the multimodal learner: audio + visual soft tokens")
+    ap.add_argument("--mod_drop", type=float, default=0.1, help="soft-token dropout (replaced by a learned null)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     json.dump(vars(args), open(f"{args.out}/config.json", "w"), indent=1)
@@ -154,11 +180,15 @@ def main():
     lm = get_peft_model(lm, LoraConfig(r=args.lora_r, lora_alpha=2 * args.lora_r, lora_dropout=0.05,
                                        target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
                                                        "gate_proj", "up_proj", "down_proj"]))
-    model = Clf(lm, len(labels)).to(dev)
-    model.head.to(torch.float32)
+    suffix = tok("\nAnswer:", add_special_tokens=False)["input_ids"]
+    dims = data["dims"]
+    model = Clf(lm, len(labels), suffix, d_a=dims["audio"] if args.av else 0, d_v=dims["visual"] if args.av else 0,
+                mod_drop=args.mod_drop).to(dev)
+    model.head.to(torch.float32); model.proj.to(torch.float32); model.null.to(torch.float32)
     lora_p = [p for n, p in model.lm.named_parameters() if p.requires_grad]
     opt = torch.optim.AdamW([{"params": lora_p, "lr": args.lr},
-                             {"params": model.head.parameters(), "lr": args.lr_head}], weight_decay=0.0)
+                             {"params": list(model.head.parameters()) + list(model.proj.parameters())
+                              + list(model.null.parameters()), "lr": args.lr_head}], weight_decay=0.0)
     rng = random.Random(args.seed)
     steps_per_epoch = math.ceil(len(ex["train"]) / args.bs / args.accum)
     total = int(steps_per_epoch * args.epochs)
@@ -175,16 +205,16 @@ def main():
         bl = batches(ex["train"], args.bs, True, rng)
         run_loss = 0.0
         for i, b in enumerate(bl):
-            ids, att = encode(tok, ex["train"], b, args.max_len, dev)
+            ids, att, av = encode(tok, ex["train"], b, args.max_len, dev)
             y = torch.tensor([ex["train"][k]["y"] for k in b], device=dev)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                z, _ = model(ids, att)
+                z, _ = model(ids, att, av)
             loss = F.cross_entropy(z.float(), y) / args.accum
             loss.backward()
             run_loss += loss.item()
             if (i + 1) % args.accum:
                 continue
-            torch.nn.utils.clip_grad_norm_(lora_p + list(model.head.parameters()), 1.0)
+            torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
             opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
             step += 1
             if step % 20 == 0:
@@ -198,7 +228,7 @@ def main():
                 if s["wf1"] > best:
                     best = s["wf1"]
                     sd = {k: v.detach().cpu() for k, v in model.state_dict().items()
-                          if "lora_" in k or k.startswith("head.")}
+                          if "lora_" in k or k.split(".")[0] in ("head", "proj", "null")}
                     torch.save({"state": sd, "step": step, "valid": s}, f"{args.out}/best.pt")
                 json.dump(log, open(f"{args.out}/log.json", "w"), indent=1)
             if step >= total:
