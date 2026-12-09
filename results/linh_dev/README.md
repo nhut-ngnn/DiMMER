@@ -172,3 +172,17 @@ Per utterance the LLM reads `speaker: "transcript"` [T][A][V] soft tokens from t
 4 epochs: valid WF1 68.34 / 67.95 / 68.21 / 68.16, chosen epoch 1 -> **test 66.08** (below DiMMER 66.86 and the
 standalone Qwen-AV learner 69.82). Train loss falls 1.46 -> 0.70 while valid stays flat: the soft tokens come from
 branches already fitted to the train labels, so the LLM leans on them instead of the transcript.
+
+### MELD: noise-robust and metric-aligned losses (best DiMMER setting, 5 seeds each)
+`--task_loss gce` (generalized CE, L_q = (1 - p_y^q)/q, q 0.7), `--task_loss sce` (CE + RCE = CE + 4(1 - p_y)),
+`--soft_f1 1` (1 - soft weighted F1 from expected TP/FP/FN over the batch).
+
+| loss | valid WF1 | test WF1 | ens |
+|---|---|---|---|
+| CE (reference) | 68.60 | 66.98 ± 0.21 | 67.16 |
+| GCE q 0.7 | 68.52 | 67.00 ± 0.17 | 67.17 |
+| SCE | 68.66 | 67.05 ± 0.22 | 67.25 |
+| CE + soft-F1 | 68.74 | 67.00 ± 0.20 | 67.26 |
+| GCE + soft-F1 | 68.67 | 67.00 ± 0.16 | 67.32 |
+
+No effect beyond noise (+0.02 to +0.07): with these features the training objective is not the bottleneck on MELD.

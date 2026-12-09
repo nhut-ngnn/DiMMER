@@ -131,6 +131,11 @@ def main():
     ap.add_argument("--crop", type=float, default=0.0,
                     help="probability of training on a random contiguous sub-dialogue (augmentation)")
     ap.add_argument("--crop_min", type=float, default=0.5, help="minimum sub-dialogue length (fraction)")
+    ap.add_argument("--task_loss", default="ce", choices=["ce", "gce", "sce"],
+                    help="classification loss of every head: CE, generalized CE (noise robust) or symmetric CE")
+    ap.add_argument("--gce_q", type=float, default=0.7)
+    ap.add_argument("--sce_ab", type=float, nargs=2, default=[1.0, 1.0])
+    ap.add_argument("--soft_f1", type=float, default=0.0, help="weight of the soft weighted-F1 loss on the fused head")
     ap.add_argument("--crf_dyn", action="store_true",
                     help="content-dependent CRF transitions A_t = A^r + W[h_t*h_(t-1); |h_t-h_(t-1)|]")
     ap.add_argument("--crf_lr", type=float, default=1e-2, help="lr of the CRF transition matrices")
@@ -366,7 +371,9 @@ def main():
         loss, _ = dimmer_loss(logits, b["labels"], b["mask"], tau=tr["tau"], lambdas=tr["lambdas"],
                               kl_direction=args.kl_direction, detach_teacher=args.detach_teacher,
                               label_smoothing=args.label_smoothing, class_weights=class_w,
-                              tau_sq=args.tau_sq, logit_adjust=logit_adj, kl_mode=args.kl_mode)
+                              tau_sq=args.tau_sq, logit_adjust=logit_adj, kl_mode=args.kl_mode,
+                              task_loss=getattr(args, "task_loss", "ce"), gce_q=getattr(args, "gce_q", 0.7),
+                              sce_ab=getattr(args, "sce_ab", (1.0, 1.0)), soft_f1=getattr(args, "soft_f1", 0.0))
         if need_h:
             loss = loss + args.supcon * supcon(aux["O"]["x"], b["labels"], b["mask"], args.supcon_tau)
         if args.aux_aff > 0 or args.aux_shift > 0:
