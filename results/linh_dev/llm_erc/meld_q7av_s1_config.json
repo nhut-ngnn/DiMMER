@@ -1,0 +1,20 @@
+{
+ "data": "feats/meld_mtext_wavlm_aux.pkl",
+ "manifest": "data/meld/meld.jsonl",
+ "llm": "Qwen/Qwen2.5-7B-Instruct",
+ "out": "runs/llm_erc/meld_q7av_s1",
+ "ctx_prev": 12,
+ "ctx_next": 2,
+ "max_len": 640,
+ "epochs": 2,
+ "bs": 4,
+ "accum": 4,
+ "lr": 0.0001,
+ "lr_head": 0.001,
+ "lora_r": 16,
+ "evals_per_epoch": 3,
+ "seed": 1,
+ "no_feats": true,
+ "av": true,
+ "mod_drop": 0.1
+}

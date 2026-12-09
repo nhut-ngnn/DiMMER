@@ -152,3 +152,17 @@ w chosen on valid; DiMMER = 5-seed ensemble of `meld_mt_graph_post_crf1_aff05sh0
 | **DiMMER + Qwen 3 seeds (w 0.95)** | 71.68 | **70.07** |
 
 Caveat: the LLM may have seen *Friends* transcripts in pre-training (applies to every LLM-based MELD result).
+
+### Qwen as the multimodal learner (`llm_erc.py --av`) and LLM features inside DiMMER
+`--av`: the target utterance's audio (WavLM) and visual (CLIP) features are projected to two soft tokens placed
+after the text prompt (soft-token dropout 0.1, learned null token); LoRA + projectors + head trained jointly.
+
+| model | valid WF1 | test WF1 |
+|---|---|---|
+| Qwen text only, 3 seeds | 70.75 / 71.02 / 70.78 | 69.41 ± 0.33 (ens 70.14) |
+| Qwen + audio/visual soft tokens, 3 seeds | 71.77 / 70.85 / 70.76 | 69.82 ± 0.82 (ens 70.22) |
+| **DiMMER ens + Qwen-AV ens (w 0.85 on valid)** | 71.91 | **70.89** |
+| DiMMER with Qwen last-token features as an extra text view (not cross-fitted), 5 seeds | 69.17 | 67.15 ± 0.35 (ens 67.33) |
+
+The audio/visual tokens add +0.4 on average (within seed noise); the LLM text view adds little to DiMMER
+(the train-split LLM features are fitted to the labels, train WF1 85).
