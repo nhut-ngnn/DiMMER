@@ -166,3 +166,9 @@ after the text prompt (soft-token dropout 0.1, learned null token); LoRA + proje
 
 The audio/visual tokens add +0.4 on average (within seed noise); the LLM text view adds little to DiMMER
 (the train-split LLM features are fitted to the labels, train WF1 85).
+
+### DiMMER-LLM on MELD (Qwen2.5-7B LoRA replaces MCAF; `train_llm.py`, branches initialised from `meld_mt` seed 0)
+Per utterance the LLM reads `speaker: "transcript"` [T][A][V] soft tokens from the Bi-Mamba states + [EMO].
+4 epochs: valid WF1 68.34 / 67.95 / 68.21 / 68.16, chosen epoch 1 -> **test 66.08** (below DiMMER 66.86 and the
+standalone Qwen-AV learner 69.82). Train loss falls 1.46 -> 0.70 while valid stays flat: the soft tokens come from
+branches already fitted to the train labels, so the LLM leans on them instead of the transcript.
