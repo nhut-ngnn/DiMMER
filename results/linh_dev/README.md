@@ -186,3 +186,20 @@ branches already fitted to the train labels, so the LLM leans on them instead of
 | GCE + soft-F1 | 68.67 | 67.00 ± 0.16 | 67.32 |
 
 No effect beyond noise (+0.02 to +0.07): with these features the training objective is not the bottleneck on MELD.
+
+### MELD: why audio / visual add little
+At the paper lr the audio and visual heads of DiMMER predict only `neutral` (test WF1 31.27 = majority class), while
+a linear probe on the same features reaches audio 49.41 / visual 37.73. Fixes (5 seeds each, best setting):
+
+| config | test WF1 fused | ens | head t / a / v (test WF1) |
+|---|---|---|---|
+| reference | 66.98 ± 0.21 | 67.16 | 65.97 / 31.27 / 31.27 |
+| `--lr_av 1e-4` (own lr for the a / v branches) | 66.95 ± 0.21 | 67.09 | 65.94 / 48.08 / 39.31 |
+| `--lr_av 1e-4 --kl_mode fused_teacher` | 66.86 ± 0.24 | 67.05 | 65.89 / 48.50 / 39.25 |
+| audio = WavLM-large fine-tuned on MELD train (`aft`) | 66.95 ± 0.24 | 67.10 | 66.15 / 31.27 / 31.27 |
+| frozen + fine-tuned WavLM (`maaft`) | 66.75 ± 0.22 | 66.76 | 66.25 / 31.27 / 31.30 |
+| `aft` + `--lr_av 1e-4` | 66.92 ± 0.17 | 66.82 | 65.85 / **54.01** / 38.92 |
+
+The branches now learn (audio head 31 -> 54, visual 31 -> 39) but the fused WF1 does not move: on MELD the
+audio / visual evidence is redundant with the (context-aware) text features; the limit is the text understanding
+and the label noise, not the acoustic or visual input.

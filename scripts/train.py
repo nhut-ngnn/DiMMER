@@ -131,6 +131,9 @@ def main():
     ap.add_argument("--crop", type=float, default=0.0,
                     help="probability of training on a random contiguous sub-dialogue (augmentation)")
     ap.add_argument("--crop_min", type=float, default=0.5, help="minimum sub-dialogue length (fraction)")
+    ap.add_argument("--lr_av", type=float, default=None,
+                    help="own learning rate of the audio and visual branches (their heads collapse to the majority "
+                         "class at the paper lr on MELD)")
     ap.add_argument("--task_loss", default="ce", choices=["ce", "gce", "sce"],
                     help="classification loss of every head: CE, generalized CE (noise robust) or symmetric CE")
     ap.add_argument("--gce_q", type=float, default=0.7)
@@ -302,7 +305,7 @@ def main():
                           minlength=cfg.n_classes).astype(np.float64)
         prior = np.maximum(cnt, 1) / cnt.sum()
         logit_adj = torch.tensor(args.logit_adjust * np.log(prior), dtype=torch.float32, device=dev)
-    opt = MultiOptimizer(model, lr=tr["lr"], lrs={"crf": args.crf_lr}, weight_decay=args.weight_decay, mode=args.optim_mode,
+    opt = MultiOptimizer(model, lr=tr["lr"], lrs={"crf": args.crf_lr, **({"a": args.lr_av, "v": args.lr_av} if getattr(args, "lr_av", None) else {})}, weight_decay=args.weight_decay, mode=args.optim_mode,
                          optimizer=args.optimizer)
     mk = lambda ids, sh: DataLoader(DialogueDataset(data, ids, args.crop if sh else 0.0, args.crop_min),  # noqa: E731
                                     batch_size=tr["batch_size"],  # noqa: E731
