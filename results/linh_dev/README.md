@@ -203,3 +203,26 @@ a linear probe on the same features reaches audio 49.41 / visual 37.73. Fixes (5
 The branches now learn (audio head 31 -> 54, visual 31 -> 39) but the fused WF1 does not move: on MELD the
 audio / visual evidence is redundant with the (context-aware) text features; the limit is the text understanding
 and the label noise, not the acoustic or visual input.
+
+## MELD: Qwen2.5-7B as a cross-fitted text encoder for DiMMER (best MELD result without changing DiMMER)
+Train dialogues split into 4 folds; for each fold a Qwen2.5-7B LoRA classifier (`llm_erc.py --fold k`) is trained on
+the other 3 folds (checkpoint on valid) and encodes the held-out fold (out-of-fold WF1 69.37 / 69.59 / 68.45 / 67.83);
+valid / test are encoded by the Qwen model trained on all train dialogues (`meld_q7_s0`, test WF1 69.79).
+The last-token state (3584-d) becomes the text feature of DiMMER (`add_llm_view.py --replace`); audio / visual and
+the whole DiMMER model (graph post + CRF + L_aff + L_shift + crop) unchanged. `--distill`: Qwen out-of-fold
+probabilities as teacher (`llm_oof.py`). Script: `scripts/stage2_llmcf.sh`.
+
+| DiMMER text input (5 seeds) | valid WF1 | test WF1 | ens |
+|---|---|---|---|
+| 4 encoders (reference) | 68.60 | 66.98 ± 0.21 | 67.16 |
+| 4 encoders + Qwen distillation | 68.60 | 66.82 ± 0.29 | 67.06 |
+| 4 encoders + cross-fitted Qwen view | 68.26 | 66.79 ± 0.24 | 66.65 |
+| 4 encoders + cross-fitted Qwen view + distillation | 69.52 | 67.84 ± 0.19 | 67.84 |
+| **cross-fitted Qwen only** | 70.26 | **69.92 ± 0.26** | **70.35** |
+| cross-fitted Qwen only + distillation | 70.67 | **70.01 ± 0.18** | 70.04 |
+| cross-fitted Qwen only + `--lr_av 1e-4` | 70.54 | 69.65 ± 0.28 | 70.15 |
+
++2.9 to +3.0 WF1 over the reference. Cross-fitting is what makes it work: the same Qwen features taken from a model
+trained on all train dialogues add nothing (67.15, train-split features fitted to the labels, train WF1 85).
+Concatenating the 4 non-cross-fitted encoders cancels the gain (the model follows their over-fitted train features).
+Caveat: Qwen may have seen *Friends* transcripts in pre-training.
