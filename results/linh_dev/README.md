@@ -226,3 +226,18 @@ probabilities as teacher (`llm_oof.py`). Script: `scripts/stage2_llmcf.sh`.
 trained on all train dialogues add nothing (67.15, train-split features fitted to the labels, train WF1 85).
 Concatenating the 4 non-cross-fitted encoders cancels the gain (the model follows their over-fitted train features).
 Caveat: Qwen may have seen *Friends* transcripts in pre-training.
+
+## IEMOCAP: Qwen2.5-7B as a cross-fitted text encoder (`scripts/run_iemocap_llmcf.sh`)
+Qwen LoRA classifiers cross-fitted by session (fold k = session k, trained on the other 3 sessions, checkpoint on
+their valid dialogues); session 5 encoded by the model trained on sessions 1-4. DiMMER config: speaker-split graph +
+CRF + L_aff 1 + crop 0.5; `ref` = same config on the previous cross-fitted features, run on the same pod.
+
+| | Qwen alone (test) | DiMMER ref (5 seeds) | DiMMER, Qwen text (5 seeds) |
+|---|---|---|---|
+| 6-class | 71.85 (valid 67.88) | 72.63 ± 0.61 / ens 73.45 (valid 69.02) | 71.79 ± 1.75 / ens 72.68 (valid 70.79) |
+| 4-class | 85.54 (valid 87.48) | 88.77 ± 0.90 / ens 89.52 (valid 86.12) | 89.52 ± 0.70 / ens 90.04 (valid 87.54) |
+
+Out-of-fold Qwen WF1 on sessions 1-4: 6-class 62.9 / 69.2 / 62.2 / 62.3, 4-class 76.7 / 83.0 / 80.6 / 81.2.
+Unlike MELD, the Qwen text encoder does not help on IEMOCAP (6-class -0.8, 4-class +0.75, both within the seed
+spread; the previous best 4-class model, gated 4-view text, is 89.81): IEMOCAP depends much more on the acoustic
+channel, and the RoBERTa/DeBERTa text features with session cross-fitting are already as strong as Qwen's.
