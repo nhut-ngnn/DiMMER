@@ -152,6 +152,10 @@ def main():
     ap.add_argument("--evals_per_epoch", type=int, default=3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no_feats", action="store_true")
+    ap.add_argument("--fold", type=int, default=-1,
+                    help="cross-fitting: train on the train dialogues outside fold k (of --n_folds) and write features / "
+                         "probabilities of the held-out fold's dialogues (saved under the 'train' keys)")
+    ap.add_argument("--n_folds", type=int, default=4)
     ap.add_argument("--av", action="store_true", help="Qwen as the multimodal learner: audio + visual soft tokens")
     ap.add_argument("--mod_drop", type=float, default=0.1, help="soft-token dropout (replaced by a learned null)")
     args = ap.parse_args()
@@ -163,8 +167,14 @@ def main():
     data = pickle.load(open(args.data, "rb"))
     sp = data["splits"]
     labels = list(data["label_names"])
-    ex = {s: build_examples(data, args.manifest, sp[s], args.ctx_prev, args.ctx_next, labels)
-          for s in ("train", "valid", "test")}
+    split = {s: list(sp[s]) for s in ("train", "valid", "test")}
+    if args.fold >= 0:
+        ids = sorted(split["train"])
+        random.Random(1234).shuffle(ids)
+        held = set(ids[args.fold::args.n_folds])
+        split["held"] = [d for d in split["train"] if d in held]
+        split["train"] = [d for d in split["train"] if d not in held]
+    ex = {s: build_examples(data, args.manifest, v, args.ctx_prev, args.ctx_next, labels) for s, v in split.items()}
     print({s: len(v) for s, v in ex.items()}, flush=True)
     print(ex["train"][5]["prompt"], flush=True)
 
@@ -238,16 +248,18 @@ def main():
     ck = torch.load(f"{args.out}/best.pt")
     model.load_state_dict(ck["state"], strict=False)
     res, npz, fts = {}, {"label_names": np.array(labels)}, {}
-    for s in ("valid", "test", "train"):
+    out_splits = ("valid", "held") if args.fold >= 0 else ("valid", "test", "train")
+    for s in out_splits:
         if s == "train" and args.no_feats:
             continue
         p, f = predict(model, tok, ex[s], args.bs * 4, args.max_len, dev, want_feats=not args.no_feats)
         y = np.array([e["y"] for e in ex[s]])
-        res[s] = score(y, p)
-        npz[f"{s}_y"], npz[f"{s}_probs"] = y, p
-        npz[f"{s}_uids"] = np.array([e["uid"] for e in ex[s]])
-        if f is not None:
-            fts[s] = f
+        k = "train" if s == "held" else s          # held-out fold = cross-fitted train rows
+        res[k] = score(y, p)
+        npz[f"{k}_y"], npz[f"{k}_probs"] = y, p
+        npz[f"{k}_uids"] = np.array([e["uid"] for e in ex[s]])
+        if f is not None and (args.fold < 0 or s == "held"):
+            fts[k] = f
     np.savez(f"{args.out}/probs.npz", **npz)
     if fts:
         np.savez(f"{args.out}/feats.npz", **{f"{s}_feats": v for s, v in fts.items()},

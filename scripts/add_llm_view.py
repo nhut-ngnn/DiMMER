@@ -19,6 +19,7 @@ def main():
     ap.add_argument("--base", required=True)
     ap.add_argument("--feats", nargs="+", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--replace", action="store_true", help="LLM features replace the text features")
     args = ap.parse_args()
     table = {}
     for f in args.feats:
@@ -39,8 +40,9 @@ def main():
                 miss += 1
                 v = np.zeros(dim, np.float32)
             rows.append(v)
-        x["text"] = np.concatenate([np.asarray(x["text"], np.float32), np.stack(rows)], -1)
-    data["dims"] = {**data["dims"], "text": data["dims"]["text"] + dim}
+        x["text"] = (np.stack(rows) if args.replace
+                     else np.concatenate([np.asarray(x["text"], np.float32), np.stack(rows)], -1))
+    data["dims"] = {**data["dims"], "text": dim if args.replace else data["dims"]["text"] + dim}
     data["encoders"] = {**data.get("encoders", {}), "llm_view": args.feats}
     pickle.dump(data, open(args.out, "wb"))
     print(f"saved {args.out}: text dim {data['dims']['text']}, {miss} utterances without LLM features")
