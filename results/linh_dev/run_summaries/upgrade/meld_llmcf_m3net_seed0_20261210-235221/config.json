@@ -1,0 +1,21 @@
+{
+  "args": {
+    "model": "m3net",
+    "data": "feats/meld_llmcf_aux.pkl",
+    "dataset": "meld",
+    "seed": 0,
+    "tag": "llmcf_m3net",
+    "out_dir": "runs/upgrade",
+    "epochs": 0,
+    "loso_session": 5,
+    "valid_ratio": 0.1,
+    "split_seed": 0
+  },
+  "hp": {
+    "lr": 0.0001,
+    "wd": 3e-05,
+    "batch": 16,
+    "epochs": 100
+  },
+  "n_params": 7735154
+}

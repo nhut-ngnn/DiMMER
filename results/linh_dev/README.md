@@ -241,3 +241,17 @@ Out-of-fold Qwen WF1 on sessions 1-4: 6-class 62.9 / 69.2 / 62.2 / 62.3, 4-class
 Unlike MELD, the Qwen text encoder does not help on IEMOCAP (6-class -0.8, 4-class +0.75, both within the seed
 spread; the previous best 4-class model, gated 4-view text, is 89.81): IEMOCAP depends much more on the acoustic
 channel, and the RoBERTa/DeBERTa text features with session cross-fitting are already as strong as Qwen's.
+
+### MELD baselines on the same cross-fitted Qwen text features (`feats/meld_llmcf_aux.pkl`, 5 seeds)
+| model | valid WF1 | test WF1 | ens |
+|---|---|---|---|
+| **DiMMER** (graph post + CRF + L_aff + L_shift + crop) | 70.26 | **69.92 ± 0.26** | **70.35** |
+| DiMMER + Qwen distillation | 70.67 | 70.01 ± 0.18 | 70.04 |
+| M3NET (text norms resized to 3584-d) | 69.64 | 68.51 ± 0.48 | 68.97 |
+| DiGemo | 69.55 | 67.54 ± 1.32 | 68.27 |
+| CORECT (authors' hyper-parameters, no input normalisation) | 52.20 | 53.90 ± 3.06 | 56.58 |
+
+On identical features DiMMER is +1.4 over M3NET and +2.4 over DiGemo, with the smallest seed spread. The Qwen
+features lift the baselines too (M3NET 65.93 -> 68.51, DiGemo 66.03 -> 67.54), so the gain over the paper splits into
+encoder (~+1.5 to +2.5 for all models) and model (+1.4 over the best baseline). CORECT collapses on the 3584-d
+features with its original hyper-parameters (UA 32).

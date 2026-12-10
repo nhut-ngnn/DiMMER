@@ -1,0 +1,21 @@
+{
+  "args": {
+    "model": "corect",
+    "data": "feats/meld_llmcf_aux.pkl",
+    "dataset": "meld",
+    "seed": 3,
+    "tag": "llmcf_corect",
+    "out_dir": "runs/upgrade",
+    "epochs": 0,
+    "loso_session": 5,
+    "valid_ratio": 0.1,
+    "split_seed": 0
+  },
+  "hp": {
+    "lr": 0.00025,
+    "wd": 1e-08,
+    "batch": 10,
+    "epochs": 50
+  },
+  "n_params": 139258705
+}
