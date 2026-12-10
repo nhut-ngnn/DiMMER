@@ -27,12 +27,15 @@ import torch.nn.functional as F
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 
 
+WORDS = {"hap": "happy", "sad": "sad", "neu": "neutral", "ang": "angry", "exc": "excited", "fru": "frustrated"}
+
+
 def build_examples(data, manifest, split_ids, ctx_prev, ctx_next, label_names, max_chars=300):
     rows = defaultdict(dict)
     for line in open(manifest):
         r = json.loads(line)
         rows[r["dialogue_id"]][r["utt_id"]] = r
-    names = ", ".join(label_names)
+    names = ", ".join(WORDS.get(n, n) for n in label_names)
     ex = []
     for did in split_ids:
         dlg = data["dialogues"][did]
@@ -156,6 +159,9 @@ def main():
                     help="cross-fitting: train on the train dialogues outside fold k (of --n_folds) and write features / "
                          "probabilities of the held-out fold's dialogues (saved under the 'train' keys)")
     ap.add_argument("--n_folds", type=int, default=4)
+    ap.add_argument("--loso_session", type=int, default=0,
+                    help="IEMOCAP: test = this session, train / valid = the other sessions (same draw as train.py); "
+                         "with --fold k the held-out fold is session k (all its train and valid dialogues)")
     ap.add_argument("--av", action="store_true", help="Qwen as the multimodal learner: audio + visual soft tokens")
     ap.add_argument("--mod_drop", type=float, default=0.1, help="soft-token dropout (replaced by a learned null)")
     args = ap.parse_args()
@@ -167,8 +173,19 @@ def main():
     data = pickle.load(open(args.data, "rb"))
     sp = data["splits"]
     labels = list(data["label_names"])
-    split = {s: list(sp[s]) for s in ("train", "valid", "test")}
-    if args.fold >= 0:
+    if args.loso_session > 0:
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from dimmer.data import loso_ids, session_of
+        tr, va, te = loso_ids(data["dialogues"], args.loso_session, 0.1, 0)
+        split = {"train": tr, "valid": va, "test": te}
+        if args.fold >= 0:
+            split["held"] = [d for d in tr + va if session_of(d) == args.fold]
+            split["train"] = [d for d in tr if session_of(d) != args.fold]
+            split["valid"] = [d for d in va if session_of(d) != args.fold]
+    else:
+        split = {s: list(sp[s]) for s in ("train", "valid", "test")}
+    if args.fold >= 0 and args.loso_session <= 0:
         ids = sorted(split["train"])
         random.Random(1234).shuffle(ids)
         held = set(ids[args.fold::args.n_folds])
