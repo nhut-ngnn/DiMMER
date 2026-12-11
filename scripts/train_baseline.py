@@ -186,6 +186,8 @@ def main():
     ap.add_argument("--loso_session", type=int, default=5)
     ap.add_argument("--valid_ratio", type=float, default=0.1)
     ap.add_argument("--split_seed", type=int, default=0)
+    ap.add_argument("--norm_feats", action="store_true",
+                    help="z-score every modality with the mean / std of the train utterances (valid / test untouched)")
     args = ap.parse_args()
     hp = dict(HP[args.model])
     if args.epochs:
@@ -198,6 +200,12 @@ def main():
         tr_ids, va_ids, te_ids = loso_ids(data["dialogues"], args.loso_session, args.valid_ratio, args.split_seed)
     else:
         tr_ids, va_ids, te_ids = split_ids(data, args.valid_ratio, args.split_seed)
+    if args.norm_feats:
+        for m in ("text", "audio", "visual"):
+            x = np.concatenate([np.asarray(data["dialogues"][d][m], np.float32) for d in tr_ids])
+            mu, sd = x.mean(0), x.std(0) + 1e-6
+            for d in data["dialogues"].values():
+                d[m] = ((np.asarray(d[m], np.float32) - mu) / sd).astype(np.float32)
     D = data["dialogues"]
     for i in tr_ids + va_ids + te_ids:
         assert min(D[i]["labels"]) >= 0, "unlabelled context utterances are not supported by the baselines"

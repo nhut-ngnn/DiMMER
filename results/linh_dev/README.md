@@ -250,8 +250,10 @@ channel, and the RoBERTa/DeBERTa text features with session cross-fitting are al
 | M3NET (text norms resized to 3584-d) | 69.64 | 68.51 ± 0.48 | 68.97 |
 | DiGemo | 69.55 | 67.54 ± 1.32 | 68.27 |
 | CORECT (authors' hyper-parameters, no input normalisation) | 52.20 | 53.90 ± 3.06 | 56.58 |
+| CORECT + train-statistics z-score of every modality (`--norm_feats`) | 59.30 | 59.80 ± 1.11 | 64.69 |
 
 On identical features DiMMER is +1.4 over M3NET and +2.4 over DiGemo, with the smallest seed spread. The Qwen
 features lift the baselines too (M3NET 65.93 -> 68.51, DiGemo 66.03 -> 67.54), so the gain over the paper splits into
 encoder (~+1.5 to +2.5 for all models) and model (+1.4 over the best baseline). CORECT collapses on the 3584-d
-features with its original hyper-parameters (UA 32).
+features with its original hyper-parameters (UA 32); z-scoring the inputs with train statistics lifts it to 59.80
+(UA 38), still far below the other models (CORECT is also the weakest baseline on the 4-encoder features, 63.11).
