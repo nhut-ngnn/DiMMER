@@ -114,21 +114,3 @@ python scripts/plot_latency_scaling.py results/jetson.json:"Jetson AGX Thor" --o
 The code in `baselines/` belongs to the authors of CORECT, M3NET, and DiGemo; please cite their papers and follow
 their licenses when using it.
 
-## Citation
-
-```bibtex
-@article{nguyen2026dimmer,
-  title   = {DiMMER: Efficient bidirectional Mamba with mutual distillation for multimodal emotion recognition in conversation},
-  author  = {Nguyen, Nhut Minh and Nguyen, Bao Quoc and Trang, Hoang Khang and Nguyen, Thu Ky and Tran, Phuong-Nam and
-             Le, Linh and Nguyen, Thanh Thi and Nguyen, Cuong Tuan and Pham, Nhat Truong and Dang, Duc Ngoc Minh},
-  journal = {Preprint submitted to Elsevier},
-  year    = {2026}
-}
-```
-
-## Contact
-
-- Nhut Minh Nguyen: nhutnm23@fe.edu.vn
-- Duc Ngoc Minh Dang (corresponding author): ducdnm2@fe.edu.vn
-
-AiTA Lab, Faculty of Information Technology, FPT University, Ho Chi Minh City, Vietnam.
