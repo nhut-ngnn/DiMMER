@@ -1,0 +1,10 @@
+data/
+feats/
+runs/
+logs/
+figures/
+results/
+__pycache__/
+*.pyc
+*.pt
+.pytest_cache/
